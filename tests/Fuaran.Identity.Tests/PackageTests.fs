@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Diametrical Ltd
 
-/// Package boundary and public-surface assertions over the packed `Fuaran.Identity` nupkg (.NET only).
+/// Package boundary and public-surface assertions over the packed `Fuaran.Identity` and `Fuaran.Identity.AspNetCore`
+/// nupkgs (.NET only).
 module Fuaran.Identity.Tests.PackageTests
 
 open System.IO
@@ -54,6 +55,12 @@ let private dependencies (id: string) : Set<string * string> =
     |> Seq.map (fun e -> attribute "id" e, attribute "version" e)
     |> Set.ofSeq
 
+let private frameworkReferences (id: string) : Set<string> =
+    (nuspec id).Descendants()
+    |> Seq.filter (fun e -> e.Name.LocalName = "frameworkReference")
+    |> Seq.map (attribute "name")
+    |> Set.ofSeq
+
 let cases: Case list = [
     case "Fuaran.Identity depends on FSharp.Core alone at the pinned version and nothing else"
     <| fun expect ->
@@ -81,7 +88,39 @@ let cases: Case list = [
         for file in sprintf "%s.fsproj" id :: compiled do
             expect (sprintf "packs fable/%s" file) (entries.Contains(sprintf "fable/%s" file))
 
-    case "artifacts/pack holds Fuaran.Identity.<Version>.nupkg and no unexpected package"
+    case
+        "Fuaran.Identity.AspNetCore depends on Fuaran.Identity, FSharp.Core, and Microsoft.AspNetCore.App alone and packs no fable/ sources"
+    <| fun expect ->
+        let id = "Fuaran.Identity.AspNetCore"
+
+        let expectedDeps =
+            set [ "FSharp.Core", fsharpCoreVersion (); "Fuaran.Identity", version () ]
+
+        equal expect "Fuaran.Identity.AspNetCore nuspec dependencies" expectedDeps (dependencies id)
+
+        equal
+            expect
+            "Fuaran.Identity.AspNetCore nuspec frameworkReferences"
+            (set [ "Microsoft.AspNetCore.App" ])
+            (frameworkReferences id)
+
+        use zip = ZipFile.OpenRead(nupkg id)
+        let entries = zip.Entries |> Seq.map _.FullName |> Set.ofSeq
+
+        expect
+            "ships lib/net10.0/Fuaran.Identity.AspNetCore.dll"
+            (entries.Contains "lib/net10.0/Fuaran.Identity.AspNetCore.dll")
+
+        expect "ships README.md" (entries.Contains "README.md")
+
+        let fableEntries =
+            entries
+            |> Seq.filter (fun e -> e.StartsWith("fable/", System.StringComparison.OrdinalIgnoreCase))
+            |> List.ofSeq
+
+        equal expect "Fuaran.Identity.AspNetCore packs no fable/ sources" [] fableEntries
+
+    case "artifacts/pack holds Fuaran.Identity and Fuaran.Identity.AspNetCore nupkgs and no unexpected package"
     <| fun expect ->
         let packed =
             Directory.GetFiles(Path.Combine((root ()).FullName, "artifacts", "pack"), "*.nupkg")
@@ -89,7 +128,12 @@ let cases: Case list = [
             |> Array.sort
             |> List.ofArray
 
-        equal expect "packed nupkgs" [ sprintf "Fuaran.Identity.%s.nupkg" (version ()) ] packed
+        let expected = [
+            sprintf "Fuaran.Identity.%s.nupkg" (version ())
+            sprintf "Fuaran.Identity.AspNetCore.%s.nupkg" (version ())
+        ]
+
+        equal expect "packed nupkgs" expected packed
 
     case "closed unions and witness record fields match the specification surface"
     <| fun expect ->

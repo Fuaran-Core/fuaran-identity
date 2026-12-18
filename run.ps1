@@ -11,8 +11,9 @@
       2. boundary  the publication-boundary sweep (gates/check-publication-boundary.ps1).
       3. format    dotnet fantomas --check over hand-authored .fs sources under src/ and tests/.
       4. build     dotnet build Fuaran.Identity.slnx (single-node, non-shared compilation).
-      5. tests     Fuaran.Identity packed to artifacts/pack/, then Expecto on .NET (shared unit, corpus, and oracle
-                   differential cases, concurrency cases, package nuspec/fable-source assertions, and claims ladder).
+      5. tests     Fuaran.Identity and Fuaran.Identity.AspNetCore packed to artifacts/pack/, then Expecto on .NET
+                   (shared unit, corpus, and oracle differential cases, concurrency cases, package nuspec/fable-source
+                   assertions, claims ladder, and ASP.NET Core TestServer cookie session adapter probes).
       6. fable     tests/Fuaran.Identity.Tests/Node transpiled with Fable and run under Node over the same shared
                    unit, verdict corpus, and oracle differential cases.
       7. proofs    pwsh ./proofs/check.ps1: verifies proofs/SessionModel.fst from a cold cache, holds proofs/oracle/
@@ -56,7 +57,8 @@ function Stop-OnFailure([string] $Name) {
 }
 
 $packages = @(
-    'Fuaran.Identity'
+    'Fuaran.Identity',
+    'Fuaran.Identity.AspNetCore'
 )
 
 # 1. tools
@@ -133,7 +135,7 @@ else {
         Stop-OnFailure "tests (pack src/$package)"
     }
 
-    foreach ($suite in @('Fuaran.Identity.Tests')) {
+    foreach ($suite in @('Fuaran.Identity.Tests', 'Fuaran.Identity.AspNetCore.Tests')) {
         $global:LASTEXITCODE = 0
         if ($SkipBuild) {
             dotnet run --project (Join-Path 'tests' $suite) -c Debug -- --summary

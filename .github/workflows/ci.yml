@@ -2,8 +2,9 @@ name: CI
 
 # The gate on every push to main and every pull request, on Linux and Windows: run.ps1, the same command a contributor
 # runs locally. It restores tools, sweeps the publication boundary, checks formatting, builds the solution, packs and
-# tests Fuaran.Identity on .NET (including the extracted-oracle differential and claims ladder), and transpiles and runs
-# the shared suite, verdict corpus, and oracle differential under Fable on Node.
+# tests Fuaran.Identity and Fuaran.Identity.AspNetCore on .NET (including the extracted-oracle differential, claims
+# ladder, and ASP.NET Core TestServer adapter suite), and transpiles and runs the shared suite, verdict corpus, and
+# oracle differential under Fable on Node.
 #
 # The proof leg runs as a dedicated job on Linux (`./proofs/check.ps1 -Runs 3 -Strict`), so the gate matrix passes
 # `-SkipProofs` and reports the proof stage as SKIPPED; the F* prover archive is cached by the kit pin digest.

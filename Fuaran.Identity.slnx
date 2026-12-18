@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Fuaran.Identity/Fuaran.Identity.fsproj" />
+    <Project Path="src/Fuaran.Identity.AspNetCore/Fuaran.Identity.AspNetCore.fsproj" />
   </Folder>
   <Folder Name="/proofs/">
     <Project Path="proofs/oracle/Custard.fsproj" />
@@ -9,5 +10,6 @@
     <Project Path="tests/Fuaran.Identity.Tests/Fuaran.Identity.Tests.fsproj" />
     <Project Path="tests/Fuaran.Identity.Tests/Fable/Fuaran.Identity.Tests.Fable.fsproj" />
     <Project Path="tests/Fuaran.Identity.Tests/Node/Fuaran.Identity.Tests.Node.fsproj" />
+    <Project Path="tests/Fuaran.Identity.AspNetCore.Tests/Fuaran.Identity.AspNetCore.Tests.fsproj" />
   </Folder>
 </Solution>

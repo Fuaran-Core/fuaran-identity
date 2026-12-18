@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>true</IsPackable>
+    <PackageId>Fuaran.Identity.AspNetCore</PackageId>
+    <FuaranDotNetOnly>true</FuaranDotNetOnly>
+    <Description>Fuaran.Identity.AspNetCore: ASP.NET Core cookie session adapter for Fuaran.Identity — classified fail-closed configuration, single-lookup per-request session decisions, anonymous visitor sessions, sign-in and sign-out transitions, cross-site and constant-time form anti-forgery checks, and opaque 401/403 refusals.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>fsharp;aspnetcore;fuaran;identity;authentication;session;cookie</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Config.fs" />
+    <Compile Include="SessionAdapter.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Fuaran.Identity/Fuaran.Identity.fsproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="FSharp.Core" />
+  </ItemGroup>
+</Project>

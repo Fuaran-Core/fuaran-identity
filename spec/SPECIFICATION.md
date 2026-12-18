@@ -1,6 +1,6 @@
 # Fuaran.Identity Specification
 
-This specification defines the portable data model, canonical string forms, total session decision table, record acts, store witness seam, and verdict corpus format of `Fuaran.Identity`. Any conforming host implementation in any language MUST produce identical string forms and identical verdicts over every vector in `corpus/`.
+This specification defines the portable data model, canonical string forms, total session decision table, record acts, store witness seam, verdict corpus format, and framework-neutral web carriage adapter contract of `Fuaran.Identity`. Any conforming host implementation in any language MUST produce identical string forms and identical verdicts over every vector in `corpus/`, and any conforming web framework adapter MUST satisfy Section 7.
 
 ---
 
@@ -162,3 +162,53 @@ The conformance corpus consists of two UTF-8 JSON files:
    - `distinctPairs`: pairs of distinct principals (`subject` vs `subject`, `subject` vs `anonymous`, `anonymous` vs `anonymous`) whose formatted strings MUST NOT be equal.
    - `invalid`: strings that MUST be rejected (`None`) by `Subject.tryParse`, `SessionId.tryParseAnonymous`, and `PrincipalForm.tryParse`.
    - `presentations`: optional raw session/bearer string values (`null` or string) mapped through `Credential.parseSession` / `Credential.parseBearer` and evaluated by `Session.decide`.
+
+---
+
+## 7. Web Carriage Adapter Contract
+
+The core kernel owns no HTTP request, cookie, header, or status code. Each web framework carriage adapter (such as `Fuaran.Identity.AspNetCore`, or a counterpart for another HTTP framework) MUST satisfy the following rules so that security properties and caller-visible answers remain uniform across frameworks.
+
+### 7.1 Session Identifiers and Cookie Attributes
+
+1. **Cryptographic entropy**: whenever an adapter issues a new session identifier (for an anonymous visitor session or at sign-in), it MUST draw at least 256 bits (`32` bytes) from the platform's cryptographically secure random number generator and encode the bytes into a well-formed `SessionId` token (`1..256` RFC 3986 unreserved ASCII characters `[A-Za-z0-9._~-]`, such as 43 unpadded Base64url characters).
+2. **Required cookie attributes**: every `Set-Cookie` header that issues, rotates, or clears the session cookie MUST carry all four attributes:
+   - `HttpOnly` (inaccessible to client-side scripts)
+   - `Secure` (transmitted over HTTPS only, with `localhost` accepted by RFC 6265bis user agents during local development)
+   - `SameSite=Lax`
+   - `Path=/`
+
+### 7.2 Classified Configuration and Fail-Closed Startup
+
+An adapter MUST classify host configuration through a total function into one of three states:
+
+1. **`Configured`**: session storage, positive `IdleLimit` and `AbsoluteLimit` (`0 < IdleLimit <= AbsoluteLimit`), a valid RFC 6265 cookie name, valid path prefixes, and sign-in capability are all declared.
+2. **`SessionsOnly`**: session parameters are valid and no sign-in capability is declared. Every path marked as requiring a signed-in subject MUST fail closed.
+3. **`Invalid(defects)`**: one or more configuration defects are present (for example `IdleLimit <= 0`, `AbsoluteLimit <= 0`, `IdleLimit > AbsoluteLimit`, an empty or invalid cookie name, guarded paths or sign-in declared without a `SessionStore`, malformed path prefixes or allowed origins, or a partially declared sign-in configuration).
+
+At startup, the adapter MUST write its classification (`Configured`, `SessionsOnly`, or `Invalid`) to the host's structured log, and on `Invalid(defects)` MUST stop startup naming every defect before the host binds a listening port.
+
+### 7.3 Single Per-Request Decision, Sign-In Replacement, and Sign-Out Revocation
+
+1. **One lookup per request**: evaluating a request's session MUST read the session cookie, parse it via `Credential.parseSession`, call `SessionStore.Find` at most once for that HTTP request, run `Session.decide` at the host's clock reading, persist `SessionRecord.recordUse` when admitted or anonymous, and cache the resulting `Decision` on the request context. Subsequent reads on the same HTTP request MUST return the cached decision with zero store lookups.
+2. **Sign-in rotation**: signing a `Subject` in MUST mint a fresh cryptographic `SessionId`, remove any prior session record from the store so the previous `SessionId` is dead from that response onward, persist the new `SessionRecord` (recording `Replaced = Some previous.Id` when replacing an existing session), set the cookie, and update the request cache.
+3. **Sign-out revocation**: signing out MUST mark the stored `SessionRecord` revoked (`SessionRecord.revoke`), clear the session cookie with the required attributes of Section 7.1, and clear cached admission on the request context.
+
+### 7.4 Cross-Site Request Checks
+
+On every state-changing HTTP request (any method other than `GET`, `HEAD`, `OPTIONS`, or `TRACE`, including `POST`, `PUT`, `PATCH`, and `DELETE`):
+
+1. If a `Sec-Fetch-Site` header is present with value `cross-site` (case-insensitive), the adapter MUST refuse the request (`403`).
+2. If an `Origin` header is present and does not match the request's normalized `scheme://host[:port]` origin (or an explicitly configured allowed origin), or is `null`, the adapter MUST refuse the request (`403`).
+3. When the request carries an HTML form content type (`application/x-www-form-urlencoded` or `multipart/form-data`) or targets a form-protected endpoint (such as sign-out), it MUST carry a cryptographic per-session anti-forgery token in a form field, and the adapter MUST verify that field in constant time against the active session's expected token before admitting the request (`403` on missing, malformed, or mismatched tokens). Same-origin non-form requests (such as JSON event posts) pass via the `Sec-Fetch-Site` and `Origin` checks without requiring a form body.
+
+### 7.5 Status Codes and Opaque Refusal Answers
+
+A refused request MUST short-circuit before reaching downstream handlers and answer with one of two HTTP status codes and a completely empty payload:
+
+| Condition | HTTP Status | Response Body & Headers | Server Diagnostic Log |
+|---|---|---|---|
+| Caller is not known: no cookie (`NonePresented`), syntactically invalid cookie (`Malformed`), unknown or replaced session (`Unknown`), revoked session (`Revoked`), expired session (`Expired`), idle session (`Idle`), or unauthenticated hit on a signed-in-only path under `SessionsOnly` | `401 Unauthorized` | **Empty (`Content-Length: 0`)** — zero bytes, no refusal reason, no echoed session identifier | Records status code, request method/path, and structured refusal reason |
+| Caller or request is known and not allowed: an `Anonymous` session requesting a signed-in-only path, a signed-in-only path closed under `SessionsOnly` with a known session, or any cross-site (`Sec-Fetch-Site`, `Origin`) or form anti-forgery refusal | `403 Forbidden` | **Empty (`Content-Length: 0`)** — zero bytes, no refusal reason, no echoed session identifier | Records status code, request method/path, and structured refusal reason |
+
+Revealing whether a refused credential failed as `Unknown`, `Revoked`, `Expired`, or `Idle` would allow an unauthenticated caller to probe whether a guessed session identifier exists in the store. Conforming adapters MUST keep refusal reasons exclusively in server-side logs and emit zero diagnostic text or identifier fragments in HTTP refusal responses.

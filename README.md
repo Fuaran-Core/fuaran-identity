@@ -19,12 +19,39 @@
 - **Witness-record store seam (`StoreWitness`, `SessionStore`, `FlowStore`, `IdentityStore`, `MemoryStore`):**
   - Keyed witness record `{ Find; Put; Remove }` over `Async`, shared by session records and pending sign-in flow state, with a thread-safe in-memory implementation (`MemoryStore`).
 - **Specification and portable verdict corpus (`spec/`, `corpus/`):**
-  - `spec/SPECIFICATION.md` specifies the terms, string forms, check order, decision table, and corpus schema.
+  - `spec/SPECIFICATION.md` specifies the terms, string forms, check order, decision table, corpus schema, and framework-neutral web carriage adapter contract.
   - `corpus/decisions.json` and `corpus/string-forms.json` pin every refusal, boundary condition, and string-form non-collision pair across both .NET and Fable/Node.
+
+## What is in `Fuaran.Identity.AspNetCore`
+
+`Fuaran.Identity.AspNetCore` is the thin ASP.NET Core cookie session adapter over `Fuaran.Identity`, with every default closed:
+
+- **Classified startup configuration (`AdapterOptions`, `ConfigClassification`, `SessionAdapter.classifyConfig`):** classifies host options into `Configured`, `SessionsOnly` (no sign-in configured; every `RequireSignedIn` path fails closed), or `Invalid` (collecting every defect and stopping startup before the host binds a port), logging the classification at startup.
+- **One decision per request (`SessionAdapter.decide`, `SessionAdapter.decideAsync`):** reads the session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`), evaluates `Session.decide` against `SessionStore` once, persists `SessionRecord.recordUse`, and caches the decision and per-session form token on `HttpContext.Items`.
+- **Anonymous sessions, sign-in, sign-out, and middleware (`UseFuaranIdentitySessions`):** mints 256-bit cryptographic session identifiers via `RandomNumberGenerator`, issues anonymous sessions on configured navigation paths, rotates session identifiers on `SessionAdapter.signIn` (removing the old record immediately), revokes and clears cookies on `SessionAdapter.signOut` / `SessionAdapter.handleSignOut`, enforces `Sec-Fetch-Site`, `Origin`, and constant-time form anti-forgery checks, and returns zero-byte `401` or `403` refusal responses with reasons written only to `ILogger`.
+
+### One line per host seam
+
+`Fuaran.Identity.AspNetCore` references `Fuaran.Identity`, `FSharp.Core`, and the ASP.NET Core shared framework alone, and takes zero dependency on downstream runtime libraries. Each of the four principal seams takes one line in the host:
+
+```fsharp
+// 1. Server-driven UI tier principal resolver (HttpContext -> string; "" when refused)
+let resolvePrincipal : HttpContext -> string = SessionAdapter.resolvePrincipal
+
+// 2. Remote MVU session principal (string option mapped to the host runtime's User case; None when refused)
+let mvuPrincipal (ctx: HttpContext) = SessionAdapter.tryPrincipalString ctx |> Option.map User
+
+// 3. RPC server host principal (parametric in the host's principal type, taking Decision directly)
+let rpcPrincipal (ctx: HttpContext) : Decision = SessionAdapter.decide ctx
+
+// 4. WebSocket actor transport access decision (Granted with principal string, or Denied when refused)
+let wsAccess (ctx: HttpContext) = SessionAdapter.tryPrincipalString ctx |> Option.map (fun id -> Granted { Id = id }) |> Option.defaultValue Denied
+```
 
 ## Dependencies
 
-`Fuaran.Identity` depends on `FSharp.Core` alone and ships its F# sources under `fable/` in the NuGet package for Fable compilation.
+- `Fuaran.Identity` depends on `FSharp.Core` alone and ships its F# sources under `fable/` in the NuGet package for Fable compilation.
+- `Fuaran.Identity.AspNetCore` depends on `Fuaran.Identity`, `FSharp.Core`, and the `Microsoft.AspNetCore.App` shared framework alone (.NET 10, no `fable/` sources).
 
 ## Verification
 
