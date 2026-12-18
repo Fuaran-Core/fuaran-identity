@@ -2,19 +2,23 @@
 <#
 .SYNOPSIS
     Check the Fuaran.Identity repository: tools, publication boundary, formatting, build, package and tests on .NET,
-    and the shared suite and verdict corpus under Fable on Node.
+    the shared suite and verdict corpus under Fable on Node, and the F* proof leg.
 
 .DESCRIPTION
     Run `pwsh ./run.ps1`. Stages, in order; the first failure stops the run and exits non-zero, naming the stage:
 
       1. tools     dotnet tool restore (Fantomas, Fable).
       2. boundary  the publication-boundary sweep (gates/check-publication-boundary.ps1).
-      3. format    dotnet fantomas --check src tests.
+      3. format    dotnet fantomas --check over hand-authored .fs sources under src/ and tests/.
       4. build     dotnet build Fuaran.Identity.slnx (single-node, non-shared compilation).
-      5. tests     Fuaran.Identity packed to artifacts/pack/, then Expecto on .NET (shared unit + corpus cases,
-                   concurrency cases, and package nuspec/fable-source assertions).
-      6. fable     tests/Fuaran.Identity.Tests/Node transpiled with Fable and run under Node over the same shared cases
-                   and verdict corpus.
+      5. tests     Fuaran.Identity packed to artifacts/pack/, then Expecto on .NET (shared unit, corpus, and oracle
+                   differential cases, concurrency cases, package nuspec/fable-source assertions, and claims ladder).
+      6. fable     tests/Fuaran.Identity.Tests/Node transpiled with Fable and run under Node over the same shared
+                   unit, verdict corpus, and oracle differential cases.
+      7. proofs    pwsh ./proofs/check.ps1: verifies proofs/SessionModel.fst from a cold cache, holds proofs/oracle/
+                   and tests/Fuaran.Identity.Tests/Fable/FStarCustard.fs byte for byte to a fresh Custard extraction,
+                   builds the generated oracle project, transpiles and runs the Fable oracle under Node, and runs the
+                   Proofs.Oracle and Proofs.Ladder host families.
 #>
 [CmdletBinding()]
 param(
@@ -23,7 +27,12 @@ param(
     [switch] $SkipFormat,
     [switch] $SkipBuild,
     [switch] $SkipTests,
-    [switch] $SkipFable
+    [switch] $SkipFable,
+    [switch] $SkipProofs,
+    [ValidateRange(1, 9)]
+    [int] $ProofRuns = 1,
+    [switch] $Strict,
+    [string] $KitAsset
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,7 +83,22 @@ if ($SkipFormat) {
 else {
     Write-Stage 'format'
     $global:LASTEXITCODE = 0
-    dotnet fantomas --check src tests
+    $formatInputs = @(
+        Get-ChildItem -Path 'src', 'tests' -Filter '*.fs' -Recurse -File |
+            Where-Object {
+                $rel = [System.IO.Path]::GetRelativePath($PSScriptRoot, $_.FullName).Replace('\', '/')
+                $rel -notmatch '(^|/)(bin|obj|output|fable_modules|node_modules)/' -and
+                $rel -ne 'tests/Fuaran.Identity.Tests/Fable/FStarCustard.fs'
+            } |
+            ForEach-Object { [System.IO.Path]::GetRelativePath($PSScriptRoot, $_.FullName) }
+    )
+    if ($formatInputs.Count -eq 0) {
+        Write-Host 'format found no hand-authored .fs files under src/ or tests/' -ForegroundColor Red
+        $global:LASTEXITCODE = 1
+    }
+    else {
+        dotnet fantomas --check @formatInputs
+    }
     Stop-OnFailure 'format'
 }
 
@@ -144,6 +168,20 @@ else {
         & $node.Source (Join-Path $nodeOut 'Main.js')
     }
     Stop-OnFailure 'fable (the shared cases under Node)'
+}
+
+# 7. proofs
+if ($SkipProofs) {
+    Write-Skip 'proofs' '-SkipProofs'
+}
+else {
+    Write-Stage 'proofs'
+    $legArgs = @('-Runs', $ProofRuns)
+    if ($Strict) { $legArgs += '-Strict' }
+    if ($KitAsset) { $legArgs += @('-KitAsset', $KitAsset) }
+    $global:LASTEXITCODE = 0
+    pwsh -NoProfile -File (Join-Path 'proofs' 'check.ps1') @legArgs
+    Stop-OnFailure 'proofs'
 }
 
 if ($skipped.Count -gt 0) {

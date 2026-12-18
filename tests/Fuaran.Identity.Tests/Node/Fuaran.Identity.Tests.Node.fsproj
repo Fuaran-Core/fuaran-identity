@@ -6,10 +6,13 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Fable/FStarCustard.fs" />
+    <Compile Include="../../../proofs/oracle/SessionModel.fs" />
     <Compile Include="../Shared/Check.fs" />
     <Compile Include="../Shared/Json.fs" />
     <Compile Include="../Shared/CorpusTests.fs" />
     <Compile Include="../Shared/SessionTests.fs" />
+    <Compile Include="../Shared/SessionDifferential.fs" />
     <Compile Include="../Shared/Suites.fs" />
     <Compile Include="NodeHost.fs" />
     <Compile Include="Main.fs" />

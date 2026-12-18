@@ -1,0 +1,36 @@
+{
+  "kind": "proofModules",
+  "subject": "Fuaran.Identity",
+  "$comment": "The proof leg's roster, and the only one: proofs/check.ps1 reads the modules it checks from this array, in its order, so a model follows every module it opens; on the custard leg the order is also part of the committed oracle's bytes. Each entry's `kind` is `extracted` (checked, extracted to proofs/oracle/, diffed) or `proofOnly` (checked only), and `opens` lists the registered modules its code references. What the leg costs, per module: every green CHECK line prints the module's measured seconds beside `budgetSeconds`, and an overshoot is a recorded cost finding, never a red leg. This is NOT proofs.json: a wall-clock budget is a claim at none of the ladder's levels.",
+  "seeding": {
+    "rule": "budgetSeconds = max(2 x the slowest observed cold-cache run, minimumBudgetSeconds), rounded up to the next 10s.",
+    "toleranceFactor": 2,
+    "minimumBudgetSeconds": 20,
+    "$comment": "The tolerance is applied once, here, when a number is seeded; the leg multiplies nothing. Seeded from the slowest cold run observed on the development machine with --quake 3; the model checks well under the floor, so its budget is the floor."
+  },
+  "cachedRead": {
+    "rule": "thresholdSeconds = about twice the slowest cached read measured on the pinned prover; appliesFromFastestSeconds = three times the threshold.",
+    "thresholdSeconds": 1.0,
+    "appliesFromFastestSeconds": 3,
+    "$comment": "The kit template's numbers, kept; re-seed from a measured cached read when the model's cold check moves well past the appliesFrom floor."
+  },
+  "contentionSeeding": {
+    "rule": "threshold = a number above the median ratio of a measured quiet pass on the slowest machine that runs this leg, and at or below the median ratio of the contention worth naming.",
+    "threshold": 0.8,
+    "minimumSamples": 3,
+    "minimumSeconds": 5,
+    "quietFactor": "not yet measured: one module cannot contribute the three samples a label needs",
+    "$comment": "The kit template's numbers, kept until this leg has enough modules for a label to mean anything."
+  },
+  "modules": [
+    {
+      "module": "SessionModel",
+      "kind": "extracted",
+      "opens": [],
+      "budgetSeconds": 20,
+      "measuredSeconds": 2,
+      "fastestSeconds": 2,
+      "note": "Pure session decision and canonical string-form model: UTF-16 code-unit tokens, Subject and SessionId formatting and parsing, Credential, SessionMethod, SessionRecord, the four pure record acts (issue, record_use, replace, revoke), the six closed Refusal cases, Decision, and decide over an integer clock; proves no-credential refusal, revocation precedence, expiry monotonicity across clock readings and record_use, and injectivity and disjointness of Subject and anonymous principal string forms."
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "kind": "proofsKitPin",
+  "$comment": "The proof kit this leg runs: one release asset of https://github.com/Fuaran-Core/fuaran-core, pinned by sha256, on its newer (custard) leg. proofs/check.ps1 downloads it (or takes the local file -KitAsset names, for an offline run), refuses any other bytes, and runs the engine, the prover pin and the read-only models from it. Moving to a newer kit is changing these four values together, then a cold run of the leg; the kit's release notes say what a kit change asks of an adopter.",
+  "leg": "custard",
+  "kit": "0.48.0",
+  "asset": "proofs-kit-0.48.0.tar",
+  "url": "https://github.com/Fuaran-Core/fuaran-core/releases/download/v0.48.0/proofs-kit-0.48.0.tar",
+  "sha256": "f0c13381a3934def05613220441262aaa9681fb76f69977a441c81bbe2748584"
+}

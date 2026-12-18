@@ -56,3 +56,16 @@ Core session rules—missing or malformed credentials never admitting a subject,
 ## D10 — An open live connection counts as use up to the absolute expiry limit (AQ10)
 
 When a visitor or signed-in user holds an open live connection (such as a server-driven event stream), active connection sweeps count as session use via `SessionRecord.recordUse`, advancing `LastUsedAt` so an engaged viewer is not refused on their next interaction by the idle limit. `SessionRecord.recordUse` updates `LastUsedAt` alone and never alters `ExpiresAt`; once the clock reaches `ExpiresAt`, the absolute limit terminates the session regardless of recent use.
+
+## D11 — Formal session proof model on the Custard extraction leg and explicit claims ladder
+
+The pure session decision kernel and canonical string forms (`Subject`, `SessionId`, `PrincipalForm`, `Credential`, `SessionMethod`, `SessionRecord`, the four pure record acts, `Refusal`, `Decision`, and `Session.decide`) are modelled in F\* (`proofs/SessionModel.fst`) with strings represented as finite UTF-16 code-unit sequences (`list int`) so the model relies on `Prims` alone, matches `.Length` and slicing semantics on .NET and JavaScript across BMP and supplementary characters, and uses zero `admit` or `assume` declarations.
+
+Four theorems are proved over the model and anchored in `proofs.json` (`Proofs.Ladder`):
+
+1. `identity-no-credential` (`identity_no_credential`): missing, malformed, unconfigured bearer, or unknown/mismatched session presentations always decide `Refused` and never yield `Admitted` or `Anonymous`.
+2. `identity-revocation-wins` (`identity_revocation_wins`): any revoked session record never admits on any credential at any clock reading, decides `Refused(Revoked)` on its matching well-formed session identifier regardless of `ExpiresAt`, `LastUsedAt`, or `IdleLimit`, and stays revoked across subsequent `recordUse` calls.
+3. `identity-expiry-monotone` (`identity_expiry_monotone`): any record decided `Refused(Expired)` at clock `t1` decides `Refused(Expired)` at every `t2 >= t1` before and after `recordUse`, and `recordUse` leaves `ExpiresAt` unchanged.
+4. `identity-forms-disjoint` (`identity_forms_disjoint`): canonical subject formatting (`<issuer-utf16-length>:<issuer><id>`) and anonymous session formatting (`anon:<id>`) are each injective, their images are strictly disjoint and non-empty, and both round-trip through their parsers.
+
+Extraction runs on the proof kit's Custard F# backend (`proofs/proofs-kit.json`, `leg: "custard"`), emitting `proofs/oracle/` (`Custard.fsproj`, `FStarCustard.fs`, `SessionModel.fs`) with no `--strict-indentation-` compiler flag so `global.json` stays on `rollForward: latestFeature`, and deriving `tests/Fuaran.Identity.Tests/Fable/FStarCustard.fs` so `Proofs.Oracle` runs the exact extracted oracle beside `Fuaran.Identity` on both .NET and Fable/Node.

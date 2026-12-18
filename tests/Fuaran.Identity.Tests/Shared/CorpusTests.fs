@@ -15,12 +15,12 @@ type CorpusHost = {
     ReadUtf8: string -> string
 }
 
-let private decodeSubject (j: JVal) : Subject = {
+let internal decodeSubject (j: JVal) : Subject = {
     Issuer = field "issuer" j |> asString
     Id = field "id" j |> asString
 }
 
-let private decodeMethod (j: JVal) : SessionMethod =
+let internal decodeMethod (j: JVal) : SessionMethod =
     match j with
     | JStr "anonymous" -> SessionMethod.Anonymous
     | JStr "oidc" -> SessionMethod.Oidc
@@ -29,7 +29,7 @@ let private decodeMethod (j: JVal) : SessionMethod =
     | JObj _ -> SessionMethod.Custom(field "custom" j |> asString)
     | other -> failwithf "unknown session method in corpus: %A" other
 
-let private decodeRecord (j: JVal) : SessionRecord option =
+let internal decodeRecord (j: JVal) : SessionRecord option =
     match j with
     | JNull -> None
     | JObj _ ->
@@ -53,7 +53,7 @@ let private decodeRecord (j: JVal) : SessionRecord option =
         }
     | other -> failwithf "unexpected record value in corpus: %A" other
 
-let private decodeCredential (j: JVal) : Credential =
+let internal decodeCredential (j: JVal) : Credential =
     match field "kind" j |> asString with
     | "none" -> Credential.None
     | "malformed" -> Credential.Malformed
@@ -80,7 +80,7 @@ let private decodeExpectedDecision (j: JVal) : Decision * string =
     | "refused" -> Decision.Refused(decodeRefusal (field "reason" j |> asString)), form
     | other -> failwithf "unknown expected decision kind in corpus: %s" other
 
-let private decodePrincipalNode (j: JVal) : PrincipalForm =
+let internal decodePrincipalNode (j: JVal) : PrincipalForm =
     match field "kind" j |> asString with
     | "subject" ->
         PrincipalForm.Subject {
@@ -90,7 +90,7 @@ let private decodePrincipalNode (j: JVal) : PrincipalForm =
     | "anonymous" -> PrincipalForm.Anonymous(SessionId(field "session" j |> asString))
     | other -> failwithf "unknown principal kind in string-forms corpus: %s" other
 
-let private requireRoot (host: CorpusHost) : string =
+let internal requireRoot (host: CorpusHost) : string =
     match host.RootDir with
     | Ok root -> root
     | Error why -> failwithf "cannot locate repository root for corpus: %s" why

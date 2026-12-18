@@ -22,5 +22,6 @@ A draft: not yet tagged or published. First cut of `Fuaran.Identity`:
 - **Pure record acts**: `SessionRecord.issue`, `SessionRecord.issueAnonymous`, `SessionRecord.recordUse`, `SessionRecord.replace`, and `SessionRecord.revoke`.
 - **Store witness seam**: `FlowId`, `StoreWitness<'id, 'record>`, `SessionStore`, `FlowStore<'state>`, `IdentityStore<'flow>`, `SessionStore` helpers, and `MemoryStore` (`create`, `createSessions`, `createFlows`, `createIdentity`).
 - **Specification and conformance corpus**: `spec/SPECIFICATION.md`, `corpus/decisions.json`, and `corpus/string-forms.json`, verified on .NET and under Fable on Node.
+- **Formal session proof model and claims ladder**: `proofs/SessionModel.fst` proving `identity-no-credential`, `identity-revocation-wins`, `identity-expiry-monotone`, and `identity-forms-disjoint`; Custard-extracted F# oracle (`proofs/oracle/`) built without `--strict-indentation-` or SDK roll-forward exception; cross-host differential (`identity-differential` / `Proofs.Oracle`) on .NET and Fable/Node; and `proofs.json` held to the tree by `Proofs.Ladder`.
 
 Dependencies: `FSharp.Core` `10.1.300` alone; Fable-clean (`fable/` sources packed).

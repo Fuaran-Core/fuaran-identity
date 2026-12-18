@@ -10,4 +10,5 @@ open Fuaran.Identity.Tests.CorpusTests
 let shared (host: CorpusHost) : (string * Case list) list = [
     "Corpus", CorpusTests.cases host
     "Session", SessionTests.cases
+    "Proofs.Oracle", SessionDifferential.cases host
 ]

@@ -1,0 +1,189 @@
+{
+  "kind": "proofs",
+  "subject": "Fuaran.Identity",
+  "$comment": "The repository's claims ladder, as data: what is proved, what is tested, what is assumed, and what is policy. Each row states what it claims in `statement` and what it does not cover in `boundary`. Authored by hand; the Proofs.Ladder family in tests/Fuaran.Identity.Tests/Ladder.fs holds every row to the tree (every proved row's theorem and supporting declarations exist in its F* model, that model is on the roster in proofs/modules.json, every lemma in that model is named by a proved row, every tested row's cases exist in its family, every assumed row states its assumption, class, and closure, and every named file exists), with go-red mutation cases beside each rule.",
+  "claims": [
+    {
+      "id": "identity-no-credential",
+      "level": "proved",
+      "statement": "No presented credential (`CNone`), a syntactically malformed presentation (`CMalformed`, an ill-formed session identifier, or an ill-formed bearer token), an unconfigured bearer token (`CBearer`), or a session identifier with no stored record (`ONone`) or a mismatched stored record identifier (`r.sr_id <> sid`) always decides `DRefused` (`RNonePresented`, `RMalformed`, or `RUnknown`), never yields an admitted subject or an anonymous session, and projects to the empty string under `principal_string_or_empty`.",
+      "boundary": "Applies to the pure session decision (`decide`) in `proofs/SessionModel.fst`. Signed bearer token verification against a key table is deferred to a later release (`bearer-signatures-and-signin-flows-deferred`). Parity between the F* model and `Fuaran.Identity` is tested by `identity-differential`.",
+      "evidence": {
+        "theorem": "identity_no_credential",
+        "supporting": [
+          "no_credential_refused_none_presented",
+          "malformed_credential_refused_malformed",
+          "bearer_credential_refused",
+          "missing_record_refused",
+          "mismatched_record_id_refused"
+        ],
+        "model": "proofs/SessionModel.fst",
+        "prover": "proofs/proofs-kit.json"
+      }
+    },
+    {
+      "id": "identity-revocation-wins",
+      "level": "proved",
+      "statement": "Any session record with `sr_revoked = true` never admits a subject or an anonymous session on any presented credential at any clock reading, decides `DRefused RRevoked` whenever presented with its matching well-formed session identifier regardless of `sr_expires_at`, `sr_last_used_at`, or `sr_idle_limit`, and remains revoked across subsequent `record_use` transitions.",
+      "boundary": "Covers stored session records in the pure decision model. Whether a durable `SessionStore` persists `revoke` atomically across concurrent connections is a store obligation (`opaque-id-entropy-and-store-atomicity`), and revocation precedence over signed tokens belongs to a later release (`bearer-signatures-and-signin-flows-deferred`).",
+      "evidence": {
+        "theorem": "identity_revocation_wins",
+        "supporting": [
+          "revoked_session_refused_revoked",
+          "revoked_record_never_admits",
+          "revoke_then_use_stays_revoked"
+        ],
+        "model": "proofs/SessionModel.fst",
+        "prover": "proofs/proofs-kit.json"
+      }
+    },
+    {
+      "id": "identity-expiry-monotone",
+      "level": "proved",
+      "statement": "A session record decided `DRefused RExpired` at clock reading `t1` is decided `DRefused RExpired` at every later clock reading `t2 >= t1` before and after any `record_use` transition; any record at or past `sr_expires_at` at `t1` is refused on every credential at every `t2 >= t1`; and `record_use` leaves `sr_expires_at` (along with `sr_id`, `sr_subject`, and `sr_revoked`) unchanged, so live-connection use never extends the absolute expiry limit.",
+      "boundary": "Clock readings are modelled as unbounded mathematical integers ordered by `>=`; the caller supplies clock readings monotonically from the host clock (`clock-readings-in-int64-range`).",
+      "evidence": {
+        "theorem": "identity_expiry_monotone",
+        "supporting": [
+          "record_use_preserves_expires_at",
+          "expired_decision_monotone",
+          "expired_record_never_admits_later",
+          "expired_after_use_still_refused"
+        ],
+        "model": "proofs/SessionModel.fst",
+        "prover": "proofs/proofs-kit.json"
+      }
+    },
+    {
+      "id": "identity-forms-disjoint",
+      "level": "proved",
+      "statement": "Canonical subject formatting (`<issuer-utf16-length>:<issuer><id>`) is injective over all valid subjects (`s_issuer` and `s_id` non-empty), canonical anonymous session formatting (`anon:<id>`) is injective over all session identifiers, no formatted subject ever equals any formatted anonymous session, both formatted forms are non-empty (separating them strictly from the empty string returned for `DRefused`), and every valid principal form round-trips losslessly through `try_parse_subject`, `try_parse_anonymous`, and `try_parse_principal`.",
+      "boundary": "Strings are modelled as finite lists of UTF-16 code units (`list int`), matching `.Length` and indexing in .NET and JavaScript. Hosts whose native strings index UTF-8 bytes or Unicode scalar values must count UTF-16 code units per `spec/SPECIFICATION.md`.",
+      "evidence": {
+        "theorem": "identity_forms_disjoint",
+        "supporting": [
+          "len_nonneg",
+          "len_append",
+          "take_drop_append",
+          "append_injective_eq_len",
+          "digits_loop_props",
+          "digits_of_nat_props",
+          "digits_loop_val",
+          "digits_of_nat_val",
+          "digits_of_nat_injective",
+          "split_at_colon_append",
+          "subject_format_injective",
+          "anonymous_format_injective",
+          "subject_and_anonymous_forms_disjoint",
+          "principal_forms_non_empty",
+          "subject_parse_format_roundtrip",
+          "anonymous_parse_format_roundtrip",
+          "principal_parse_format_roundtrip"
+        ],
+        "model": "proofs/SessionModel.fst",
+        "prover": "proofs/proofs-kit.json"
+      }
+    },
+    {
+      "id": "identity-differential",
+      "level": "tested",
+      "statement": "The Custard-extracted F* `SessionModel` oracle and the shipped `Fuaran.Identity` library produce identical verdicts, record states, principal string forms, parse outcomes, and credential presentations across every vector in `corpus/decisions.json` and `corpus/string-forms.json`, across 64-bit clock and idle-limit extremes, and across seeded multi-step session lifecycles (`issue`, `recordUse`, `replace`, `revoke`) on both .NET and Fable/Node. A coverage tally confirms every `Decision` kind, all six closed `Refusal` reasons, and all four record acts are exercised, and two perturbed decision functions fail the differential.",
+      "boundary": "Tests a finite corpus and three deterministic seeds of generated lifecycles and string forms rather than all possible inputs.",
+      "evidence": {
+        "family": "Proofs.Oracle",
+        "cases": [
+          "the extracted SessionModel oracle and Fuaran.Identity agree on every vector in corpus/decisions.json",
+          "the extracted SessionModel oracle and Fuaran.Identity agree on every vector in corpus/string-forms.json",
+          "the extracted SessionModel oracle and Fuaran.Identity agree over generated session sequences and string forms, seed 20261218",
+          "the extracted SessionModel oracle and Fuaran.Identity agree over generated session sequences and string forms, seed 4099",
+          "the extracted SessionModel oracle and Fuaran.Identity agree over generated session sequences and string forms, seed 73",
+          "the generated differential sequences reach Admitted, Anonymous, every closed Refusal reason, and all four record acts",
+          "the differential fails a perturbed session decision (expiry boundary off-by-one or revocation ignored)"
+        ],
+        "host": "tests/Fuaran.Identity.Tests/Shared/SessionDifferential.fs",
+        "model": "proofs/SessionModel.fst",
+        "artifact": "proofs/oracle/SessionModel.fs",
+        "seeds": [
+          "20261218",
+          "4099",
+          "73"
+        ]
+      }
+    },
+    {
+      "id": "ladder-holds-to-the-tree",
+      "level": "tested",
+      "statement": "This claims ladder (`proofs.json`) is checked against the repository tree: every `proved` row's theorem and supporting declarations exist as top-level declarations of a model on the roster in `proofs/modules.json`, every `Lemma` of that model is named by a `proved` row, every `tested` row's cases exist in its family, every `assumed` row states its assumption, class, and closure, and every named file exists, with nine go-red mutation fixtures verifying refusal.",
+      "boundary": "Checks structural alignment between `proofs.json` and the repository tree; prose accuracy remains a human review responsibility.",
+      "evidence": {
+        "family": "Proofs.Ladder",
+        "cases": [
+          "Proofs.Ladder: proofs.json agrees with this tree",
+          "Proofs.Ladder go-red: a theorem that is not declared is refused",
+          "Proofs.Ladder go-red: a lemma no row names is refused",
+          "Proofs.Ladder go-red: a level outside the closed set is refused",
+          "Proofs.Ladder go-red: a case the family does not hold is refused",
+          "Proofs.Ladder go-red: a family this tree does not hold is refused",
+          "Proofs.Ladder go-red: a model off the roster is refused",
+          "Proofs.Ladder go-red: an assumption with no class is refused",
+          "Proofs.Ladder go-red: a document that does not exist is refused",
+          "Proofs.Ladder go-red: an empty boundary is refused"
+        ],
+        "host": "tests/Fuaran.Identity.Tests/Ladder.fs"
+      }
+    },
+    {
+      "id": "clock-readings-in-int64-range",
+      "level": "assumed",
+      "statement": "The F* model represents clock readings and idle limits as unbounded mathematical integers, while `Fuaran.Identity` uses signed 64-bit integers (`int64`) with overflow-free `isIdle` matching exact integer arithmetic across the entire `int64` domain.",
+      "boundary": "Timestamps outside the 64-bit signed integer range cannot be represented in `Fuaran.Identity`, and monotonic time progression (`t2 >= t1`) is an obligation of the caller's clock.",
+      "class": "model-bridge",
+      "closes": "unscheduled",
+      "evidence": {
+        "assumption": "host clock readings fit in signed 64-bit integers and progress monotonically across successive observations"
+      }
+    },
+    {
+      "id": "opaque-id-entropy-and-store-atomicity",
+      "level": "assumed",
+      "statement": "The host mints `SessionId` tokens from a cryptographic random source and supplies a `StoreWitness` whose `Find`, `Put`, and `Remove` operations preserve stored `SessionRecord` values without cross-session corruption.",
+      "boundary": "Neither `SessionModel.fst` nor the core library generates random identifiers or proves properties of external durable store adapters.",
+      "class": "domain-obligation",
+      "closes": "unscheduled",
+      "evidence": {
+        "assumption": "session identifiers carry host-supplied cryptographic entropy and the configured StoreWitness honours Find, Put, and Remove atomically"
+      }
+    },
+    {
+      "id": "bearer-signatures-and-signin-flows-deferred",
+      "level": "assumed",
+      "statement": "In the initial session kernel, `Credential.Bearer` is syntactically validated and always refused as `Refusal.Unknown`; cryptographic key-table verification of signed tokens and single-use sign-in flow state machines belong to subsequent packages.",
+      "boundary": "No claim in `proofs.json` currently covers cryptographic signature verification or external identity-provider callback flows.",
+      "class": "domain-obligation",
+      "closes": "later-release",
+      "evidence": {
+        "assumption": "signed bearer token verification and sign-in flow state machines are deferred to later stages and packages"
+      }
+    },
+    {
+      "id": "extractor-and-compiler-trusted",
+      "level": "assumed",
+      "statement": "The extracted F# oracle (`proofs/oracle/SessionModel.fs`) is held byte for byte to a fresh F* Custard extraction; every proved row relies on F*, Z3, Custard's F# extraction backend, the F# compiler, and Fable/Node preserving semantics.",
+      "boundary": "No machine check proves compiler or extractor correctness.",
+      "class": "premise",
+      "closes": "permanent",
+      "evidence": {
+        "assumption": "the F* prover, Z3, Custard F# extraction, the F# compiler, and Fable preserve program semantics"
+      }
+    },
+    {
+      "id": "pure-session-kernel-is-the-reference",
+      "level": "policy",
+      "statement": "The pure session types, string forms, record acts, and total `Session.decide` table in `Fuaran.Identity` (`spec/SPECIFICATION.md`) are the authoritative reference kernel, with web carriage adapters and persistence stores kept outside the core.",
+      "boundary": "Recorded in `DECISIONS.md` (D4, D5, D9, D10, D11); covers session authentication and principal string forms only, never authorization policy.",
+      "evidence": {
+        "document": "DECISIONS.md"
+      }
+    }
+  ]
+}

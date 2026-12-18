@@ -2,7 +2,11 @@ name: CI
 
 # The gate on every push to main and every pull request, on Linux and Windows: run.ps1, the same command a contributor
 # runs locally. It restores tools, sweeps the publication boundary, checks formatting, builds the solution, packs and
-# tests Fuaran.Identity on .NET, and transpiles and runs the shared suite and verdict corpus under Fable on Node.
+# tests Fuaran.Identity on .NET (including the extracted-oracle differential and claims ladder), and transpiles and runs
+# the shared suite, verdict corpus, and oracle differential under Fable on Node.
+#
+# The proof leg runs as a dedicated job on Linux (`./proofs/check.ps1 -Runs 3 -Strict`), so the gate matrix passes
+# `-SkipProofs` and reports the proof stage as SKIPPED; the F* prover archive is cached by the kit pin digest.
 
 on:
   push:
@@ -37,4 +41,33 @@ jobs:
 
       - name: Gate
         shell: pwsh
-        run: ./run.ps1
+        run: ./run.ps1 -SkipProofs
+
+  proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Restore tools
+        run: dotnet tool restore
+
+      - name: Cache the pinned F* release
+        uses: actions/cache@v4
+        with:
+          path: proofs/.fstar
+          key: fstar-${{ runner.os }}-${{ hashFiles('proofs/proofs-kit.json') }}
+
+      - name: Proof leg (./proofs/check.ps1 -Runs 3 -Strict)
+        shell: pwsh
+        run: ./proofs/check.ps1 -Runs 3 -Strict
