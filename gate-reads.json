@@ -1,0 +1,10 @@
+{
+  "kind": "gateReads",
+  "landingAnnouncements": false,
+  "reads": [
+    "**"
+  ],
+  "notRead": [],
+  "builds": [],
+  "notBuilt": []
+}

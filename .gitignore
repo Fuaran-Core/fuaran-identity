@@ -1,0 +1,14 @@
+bin/
+obj/
+*.user
+.vs/
+.idea/
+.ionide/
+artifacts/
+fable_modules/
+node_modules/
+output/
+# The proof kit: the prover install, the materialised asset and the checked-module cache are not source.
+proofs/.fstar/
+proofs/.kit/
+proofs/obj/
