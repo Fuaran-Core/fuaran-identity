@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Fuaran.Identity/Fuaran.Identity.fsproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Fuaran.Identity.Tests/Fuaran.Identity.Tests.fsproj" />
+    <Project Path="tests/Fuaran.Identity.Tests/Node/Fuaran.Identity.Tests.Node.fsproj" />
+  </Folder>
+</Solution>

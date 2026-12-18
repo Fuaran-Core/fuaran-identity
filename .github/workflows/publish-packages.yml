@@ -1,0 +1,82 @@
+name: Publish packages
+
+# Pushes Fuaran.Identity to nuget.org, triggered by a tag push matching `v*` or by workflow_dispatch. A workflow_dispatch
+# run on a branch ref rehearses the gate and pack without logging in or pushing; publication runs only on a `v*` tag ref
+# whose version matches Directory.Build.props's <Version>.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Refuse a tag that does not name <Version>
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-Xml -Path Directory.Build.props -XPath '//PropertyGroup/Version' | Select-Object -First 1).Node.InnerText.Trim()
+          if ($env:TAG -ne "v$version") { throw "the tag $($env:TAG) does not name Directory.Build.props's <Version> $version" }
+
+      - name: Gate
+        shell: pwsh
+        run: ./run.ps1
+
+      - name: Pack
+        run: |
+          dotnet pack "src/Fuaran.Identity/Fuaran.Identity.fsproj" -c Release -o "$GITHUB_WORKSPACE/artifacts/release" --nologo -m:1 -nr:false -p:UseSharedCompilation=false
+
+      - name: NuGet login (OIDC to a temporary API key)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: NuGet/login@v1
+        id: nuget-login
+        with:
+          user: ajwillshire
+
+      - name: Push to nuget.org
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          shopt -s nullglob
+          pkgs=("$GITHUB_WORKSPACE"/artifacts/release/*.nupkg)
+          if [ ${#pkgs[@]} -ne 1 ]; then
+            echo "expected one package in artifacts/release/, found ${#pkgs[@]}" >&2
+            exit 1
+          fi
+          for pkg in "${pkgs[@]}"; do
+            case "$(basename "$pkg")" in
+              Fuaran.Identity.[0-9]*.nupkg) ;;
+              *)
+                echo "refusing to push unexpected package: $(basename "$pkg")" >&2
+                exit 1
+                ;;
+            esac
+          done
+          for pkg in "${pkgs[@]}"; do
+            dotnet nuget push "$pkg" \
+              --source https://api.nuget.org/v3/index.json \
+              --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }} \
+              --skip-duplicate
+          done

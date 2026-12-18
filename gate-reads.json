@@ -5,6 +5,11 @@
     "**"
   ],
   "notRead": [],
-  "builds": [],
+  "builds": [
+    "Fuaran.Identity.slnx",
+    "src/Fuaran.Identity/Fuaran.Identity.fsproj",
+    "tests/Fuaran.Identity.Tests/Fuaran.Identity.Tests.fsproj",
+    "tests/Fuaran.Identity.Tests/Node/Fuaran.Identity.Tests.Node.fsproj"
+  ],
   "notBuilt": []
 }

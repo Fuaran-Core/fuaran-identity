@@ -1,0 +1,391 @@
+{
+  "schema": "fuaran-identity-decisions-v1",
+  "vectors": [
+    {
+      "id": "refused-none-presented-no-record",
+      "description": "No credential presented with no record yields Refused(NonePresented).",
+      "now": 1000,
+      "credential": { "kind": "none" },
+      "record": null,
+      "expected": { "kind": "refused", "reason": "none_presented", "principalForm": "" }
+    },
+    {
+      "id": "refused-none-presented-even-with-active-record",
+      "description": "No credential presented refuses as NonePresented even if a record is supplied.",
+      "now": 1000,
+      "credential": { "kind": "none" },
+      "record": {
+        "id": "sess-01",
+        "subject": { "issuer": "https://idp.example.test", "id": "alice" },
+        "method": "oidc",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "none_presented", "principalForm": "" }
+    },
+    {
+      "id": "refused-malformed-explicit",
+      "description": "Explicit Malformed credential yields Refused(Malformed).",
+      "now": 1000,
+      "credential": { "kind": "malformed" },
+      "record": null,
+      "expected": { "kind": "refused", "reason": "malformed", "principalForm": "" }
+    },
+    {
+      "id": "refused-malformed-empty-session-id",
+      "description": "Session credential carrying an empty session id fails token validation as Malformed.",
+      "now": 1000,
+      "credential": { "kind": "session", "id": "" },
+      "record": null,
+      "expected": { "kind": "refused", "reason": "malformed", "principalForm": "" }
+    },
+    {
+      "id": "refused-malformed-session-id-with-whitespace",
+      "description": "Session credential carrying whitespace fails token validation as Malformed.",
+      "now": 1000,
+      "credential": { "kind": "session", "id": "sess 01" },
+      "record": null,
+      "expected": { "kind": "refused", "reason": "malformed", "principalForm": "" }
+    },
+    {
+      "id": "refused-malformed-session-id-with-semicolon",
+      "description": "Session credential carrying a cookie delimiter ';' fails token validation as Malformed.",
+      "now": 1000,
+      "credential": { "kind": "session", "id": "sess-01;admin=1" },
+      "record": null,
+      "expected": { "kind": "refused", "reason": "malformed", "principalForm": "" }
+    },
+    {
+      "id": "refused-malformed-empty-bearer-token",
+      "description": "Bearer credential carrying an empty token string yields Refused(Malformed).",
+      "now": 1000,
+      "credential": { "kind": "bearer", "token": "" },
+      "record": null,
+      "expected": { "kind": "refused", "reason": "malformed", "principalForm": "" }
+    },
+    {
+      "id": "refused-malformed-bearer-token-with-space",
+      "description": "Bearer credential containing whitespace yields Refused(Malformed).",
+      "now": 1000,
+      "credential": { "kind": "bearer", "token": "tok abc" },
+      "record": null,
+      "expected": { "kind": "refused", "reason": "malformed", "principalForm": "" }
+    },
+    {
+      "id": "refused-bearer-valid-token-unknown-in-session-decision",
+      "description": "Syntactically valid Bearer credential is declared now and refused as Unknown by the session decision.",
+      "now": 1000,
+      "credential": { "kind": "bearer", "token": "eyJhbGciOiJFZERTQSJ9.payload.sig" },
+      "record": {
+        "id": "sess-01",
+        "subject": { "issuer": "https://idp.example.test", "id": "alice" },
+        "method": "oidc",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "unknown", "principalForm": "" }
+    },
+    {
+      "id": "refused-unknown-missing-record",
+      "description": "Well-formed Session credential with no stored record yields Refused(Unknown).",
+      "now": 1000,
+      "credential": { "kind": "session", "id": "sess-missing" },
+      "record": null,
+      "expected": { "kind": "refused", "reason": "unknown", "principalForm": "" }
+    },
+    {
+      "id": "refused-unknown-mismatched-record-id",
+      "description": "Presented session id differing from the supplied record's id yields Refused(Unknown).",
+      "now": 1000,
+      "credential": { "kind": "session", "id": "sess-01" },
+      "record": {
+        "id": "sess-02",
+        "subject": { "issuer": "https://idp.example.test", "id": "alice" },
+        "method": "oidc",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "unknown", "principalForm": "" }
+    },
+    {
+      "id": "refused-revoked-within-limits",
+      "description": "Revoked session record within both idle and absolute limits yields Refused(Revoked).",
+      "now": 1200,
+      "credential": { "kind": "session", "id": "sess-revoked" },
+      "record": {
+        "id": "sess-revoked",
+        "subject": { "issuer": "https://idp.example.test", "id": "alice" },
+        "method": "oidc",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1100,
+        "idleLimit": 600,
+        "revoked": true,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "revoked", "principalForm": "" }
+    },
+    {
+      "id": "refused-revoked-wins-over-expired",
+      "description": "Revocation is checked before expiry: a record that is both revoked and expired yields Refused(Revoked).",
+      "now": 5000,
+      "credential": { "kind": "session", "id": "sess-rev-exp" },
+      "record": {
+        "id": "sess-rev-exp",
+        "subject": { "issuer": "https://idp.example.test", "id": "alice" },
+        "method": "oidc",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 4900,
+        "idleLimit": 600,
+        "revoked": true,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "revoked", "principalForm": "" }
+    },
+    {
+      "id": "refused-revoked-wins-over-idle-and-expired",
+      "description": "A record that is simultaneously revoked, expired, and idle yields Refused(Revoked).",
+      "now": 9000,
+      "credential": { "kind": "session", "id": "sess-rev-all" },
+      "record": {
+        "id": "sess-rev-all",
+        "subject": null,
+        "method": "anonymous",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 600,
+        "revoked": true,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "revoked", "principalForm": "" }
+    },
+    {
+      "id": "admitted-subject-at-issue-instant",
+      "description": "Authenticated session at its exact issue instant is Admitted.",
+      "now": 1000,
+      "credential": { "kind": "session", "id": "sess-auth-01" },
+      "record": {
+        "id": "sess-auth-01",
+        "subject": { "issuer": "stub", "id": "alice" },
+        "method": { "custom": "stand-in" },
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": "anon-00"
+      },
+      "expected": {
+        "kind": "admitted",
+        "subject": { "issuer": "stub", "id": "alice" },
+        "principalForm": "4:stubalice"
+      }
+    },
+    {
+      "id": "admitted-subject-one-tick-before-absolute-expiry",
+      "description": "Authenticated session used recently is Admitted at ExpiresAt - 1.",
+      "now": 4599,
+      "credential": { "kind": "session", "id": "sess-exp-boundary" },
+      "record": {
+        "id": "sess-exp-boundary",
+        "subject": { "issuer": "https://idp.example.test", "id": "user-42" },
+        "method": "oidc",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 4200,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": {
+        "kind": "admitted",
+        "subject": { "issuer": "https://idp.example.test", "id": "user-42" },
+        "principalForm": "24:https://idp.example.testuser-42"
+      }
+    },
+    {
+      "id": "refused-expired-at-exact-boundary",
+      "description": "At now == ExpiresAt, the session is refused as Expired even when used one tick ago.",
+      "now": 4600,
+      "credential": { "kind": "session", "id": "sess-exp-boundary" },
+      "record": {
+        "id": "sess-exp-boundary",
+        "subject": { "issuer": "https://idp.example.test", "id": "user-42" },
+        "method": "oidc",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 4599,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "expired", "principalForm": "" }
+    },
+    {
+      "id": "refused-expired-past-boundary-wins-over-idle",
+      "description": "Expiry is checked before idle: when both expired and idle, the decision is Refused(Expired).",
+      "now": 9000,
+      "credential": { "kind": "session", "id": "sess-exp-idle" },
+      "record": {
+        "id": "sess-exp-idle",
+        "subject": { "issuer": "https://idp.example.test", "id": "user-42" },
+        "method": "link",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "expired", "principalForm": "" }
+    },
+    {
+      "id": "admitted-subject-one-tick-before-idle-limit",
+      "description": "At now == LastUsedAt + IdleLimit - 1 (and before ExpiresAt), the session remains Admitted.",
+      "now": 1599,
+      "credential": { "kind": "session", "id": "sess-idle-boundary" },
+      "record": {
+        "id": "sess-idle-boundary",
+        "subject": { "issuer": "https://idp.example.test", "id": "bob" },
+        "method": "passkey",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": {
+        "kind": "admitted",
+        "subject": { "issuer": "https://idp.example.test", "id": "bob" },
+        "principalForm": "24:https://idp.example.testbob"
+      }
+    },
+    {
+      "id": "refused-idle-at-exact-boundary",
+      "description": "At now == LastUsedAt + IdleLimit (while now < ExpiresAt), the session is refused as Idle.",
+      "now": 1600,
+      "credential": { "kind": "session", "id": "sess-idle-boundary" },
+      "record": {
+        "id": "sess-idle-boundary",
+        "subject": { "issuer": "https://idp.example.test", "id": "bob" },
+        "method": "passkey",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "idle", "principalForm": "" }
+    },
+    {
+      "id": "refused-idle-zero-limit",
+      "description": "A non-positive IdleLimit (0) fails closed as Refused(Idle).",
+      "now": 1000,
+      "credential": { "kind": "session", "id": "sess-zero-idle" },
+      "record": {
+        "id": "sess-zero-idle",
+        "subject": { "issuer": "stub", "id": "alice" },
+        "method": "oidc",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 0,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "idle", "principalForm": "" }
+    },
+    {
+      "id": "anonymous-session-one-tick-before-idle-and-expiry",
+      "description": "Valid anonymous session before both idle and expiry boundaries yields Anonymous(id) with anon:<id>.",
+      "now": 1599,
+      "credential": { "kind": "session", "id": "anon_visitor.01~a" },
+      "record": {
+        "id": "anon_visitor.01~a",
+        "subject": null,
+        "method": "anonymous",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": {
+        "kind": "anonymous",
+        "session": "anon_visitor.01~a",
+        "principalForm": "anon:anon_visitor.01~a"
+      }
+    },
+    {
+      "id": "anonymous-session-expired-at-boundary",
+      "description": "Anonymous session at now == ExpiresAt yields Refused(Expired).",
+      "now": 4600,
+      "credential": { "kind": "session", "id": "anon_visitor.01~a" },
+      "record": {
+        "id": "anon_visitor.01~a",
+        "subject": null,
+        "method": "anonymous",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 4500,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "expired", "principalForm": "" }
+    },
+    {
+      "id": "anonymous-session-idle-at-boundary",
+      "description": "Anonymous session at now == LastUsedAt + IdleLimit yields Refused(Idle).",
+      "now": 1600,
+      "credential": { "kind": "session", "id": "anon_visitor.01~a" },
+      "record": {
+        "id": "anon_visitor.01~a",
+        "subject": null,
+        "method": "anonymous",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "idle", "principalForm": "" }
+    },
+    {
+      "id": "refused-malformed-empty-subject-issuer-in-record",
+      "description": "A record carrying an invalid Subject (empty issuer) refuses as Malformed rather than emitting an unparseable subject.",
+      "now": 1000,
+      "credential": { "kind": "session", "id": "sess-bad-subj" },
+      "record": {
+        "id": "sess-bad-subj",
+        "subject": { "issuer": "", "id": "alice" },
+        "method": "oidc",
+        "issuedAt": 1000,
+        "expiresAt": 4600,
+        "lastUsedAt": 1000,
+        "idleLimit": 600,
+        "revoked": false,
+        "replaced": null
+      },
+      "expected": { "kind": "refused", "reason": "malformed", "principalForm": "" }
+    }
+  ]
+}

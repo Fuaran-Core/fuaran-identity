@@ -1,0 +1,30 @@
+<Project>
+  <PropertyGroup>
+    <!-- Central package versions (Directory.Packages.props) for every project of this repository except a generated
+         proof oracle (Custard), whose project file carries its own FSharp.Core reference byte for byte. -->
+    <ManagePackageVersionsCentrally Condition="'$(MSBuildProjectName)' != 'Custard'">true</ManagePackageVersionsCentrally>
+    <FSharpCoreVersion>10.1.300</FSharpCoreVersion>
+    <FSharpCoreImplicitPackageVersion Condition="'$(MSBuildProjectName)' == 'Custard'">$(FSharpCoreVersion)</FSharpCoreImplicitPackageVersion>
+    <IsPackable Condition="'$(MSBuildProjectName)' == 'Custard'">false</IsPackable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningsAsErrors>$(WarningsAsErrors);FS0025</WarningsAsErrors>
+    <WarnOn>3390;$(WarnOn)</WarnOn>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <Version>0.1.0</Version>
+    <Authors>Andrew J. Willshire</Authors>
+    <Company>Diametrical Ltd</Company>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <Copyright>Copyright 2026 Diametrical Ltd</Copyright>
+    <PackageProjectUrl>https://github.com/Fuaran-Core/fuaran-identity</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Fuaran-Core/fuaran-identity</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <FuaranRestorePath>public</FuaranRestorePath>
+  </PropertyGroup>
+  <!-- Fable source distribution: a packable Fable-clean project ships its source and project file under fable/ in the
+       package, while a .NET-only adapter package sets FuaranDotNetOnly and ships none. -->
+  <ItemGroup Condition="'$(IsPackable)' == 'true' And '$(MSBuildProjectExtension)' == '.fsproj' And '$(FuaranDotNetOnly)' != 'true'">
+    <Content Include="$(MSBuildProjectFile)" PackagePath="fable/" />
+    <Content Include="*.fs" PackagePath="fable/" />
+  </ItemGroup>
+</Project>

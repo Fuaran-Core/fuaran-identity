@@ -1,0 +1,135 @@
+{
+  "schema": "fuaran-identity-string-forms-v1",
+  "roundTrip": [
+    {
+      "id": "subject-simple",
+      "kind": "subject",
+      "issuer": "stub",
+      "subjectId": "alice",
+      "formatted": "4:stubalice"
+    },
+    {
+      "id": "subject-url-issuer-and-colon-id",
+      "kind": "subject",
+      "issuer": "https://accounts.example.test",
+      "subjectId": "user:42/profile",
+      "formatted": "29:https://accounts.example.testuser:42/profile"
+    },
+    {
+      "id": "subject-issuer-named-anon",
+      "kind": "subject",
+      "issuer": "anon",
+      "subjectId": "s1",
+      "formatted": "4:anons1"
+    },
+    {
+      "id": "subject-issuer-named-anon-colon-id",
+      "kind": "subject",
+      "issuer": "anon",
+      "subjectId": ":s1",
+      "formatted": "4:anon:s1"
+    },
+    {
+      "id": "subject-nested-length-prefix-in-issuer",
+      "kind": "subject",
+      "issuer": "12:nested",
+      "subjectId": "0:id",
+      "formatted": "9:12:nested0:id"
+    },
+    {
+      "id": "subject-bmp-unicode-utf16-len-1",
+      "kind": "subject",
+      "issuer": "λ",
+      "subjectId": "acct-1",
+      "formatted": "1:λacct-1"
+    },
+    {
+      "id": "subject-supplementary-unicode-utf16-len-2",
+      "kind": "subject",
+      "issuer": "🔑",
+      "subjectId": "acct-2",
+      "formatted": "2:🔑acct-2"
+    },
+    {
+      "id": "anonymous-simple",
+      "kind": "anonymous",
+      "session": "s1",
+      "formatted": "anon:s1"
+    },
+    {
+      "id": "anonymous-unreserved-charset",
+      "kind": "anonymous",
+      "session": "0123456789abcdef-UUID_v4~token.1",
+      "formatted": "anon:0123456789abcdef-UUID_v4~token.1"
+    }
+  ],
+  "distinctPairs": [
+    {
+      "id": "boundary-shift-plain",
+      "left": { "kind": "subject", "issuer": "ab", "subjectId": "cd" },
+      "right": { "kind": "subject", "issuer": "a", "subjectId": "bcd" }
+    },
+    {
+      "id": "boundary-shift-with-colon",
+      "left": { "kind": "subject", "issuer": "a", "subjectId": "b:c" },
+      "right": { "kind": "subject", "issuer": "a:b", "subjectId": "c" }
+    },
+    {
+      "id": "digit-prefixed-issuer-vs-plain-issuer",
+      "left": { "kind": "subject", "issuer": "4:stub", "subjectId": "alice" },
+      "right": { "kind": "subject", "issuer": "stub", "subjectId": "alice" }
+    },
+    {
+      "id": "subject-anon-issuer-vs-anonymous-session",
+      "left": { "kind": "subject", "issuer": "anon", "subjectId": "s1" },
+      "right": { "kind": "anonymous", "session": "s1" }
+    },
+    {
+      "id": "subject-anon-issuer-colon-id-vs-anonymous-session",
+      "left": { "kind": "subject", "issuer": "anon", "subjectId": ":s1" },
+      "right": { "kind": "anonymous", "session": "s1" }
+    },
+    {
+      "id": "same-id-different-issuers",
+      "left": { "kind": "subject", "issuer": "https://a.example.test", "subjectId": "u1" },
+      "right": { "kind": "subject", "issuer": "https://b.example.test", "subjectId": "u1" }
+    },
+    {
+      "id": "same-issuer-different-ids",
+      "left": { "kind": "subject", "issuer": "https://a.example.test", "subjectId": "u1" },
+      "right": { "kind": "subject", "issuer": "https://a.example.test", "subjectId": "u2" }
+    },
+    {
+      "id": "distinct-anonymous-sessions",
+      "left": { "kind": "anonymous", "session": "sess-1" },
+      "right": { "kind": "anonymous", "session": "sess-2" }
+    }
+  ],
+  "invalid": [
+    { "id": "empty-string", "input": "" },
+    { "id": "leading-zero-length", "input": "04:stubalice" },
+    { "id": "zero-length-issuer", "input": "0:alice" },
+    { "id": "empty-subject-id", "input": "4:stub" },
+    { "id": "length-exceeds-input", "input": "10:stubalice" },
+    { "id": "negative-length", "input": "-4:stubalice" },
+    { "id": "plus-signed-length", "input": "+4:stubalice" },
+    { "id": "leading-whitespace", "input": " 4:stubalice" },
+    { "id": "non-digit-length", "input": "stub:alice" },
+    { "id": "huge-overflow-length", "input": "999999999999999999999999:stubalice" },
+    { "id": "empty-anonymous-session-id", "input": "anon:" },
+    { "id": "anonymous-session-with-space", "input": "anon:bad id" },
+    { "id": "anonymous-session-with-colon", "input": "anon:bad:id" },
+    { "id": "uppercase-anon-prefix", "input": "ANON:s1" }
+  ],
+  "presentations": [
+    { "id": "cookie-absent", "channel": "session", "raw": null, "expectedCredential": "none" },
+    { "id": "cookie-valid", "channel": "session", "raw": "sess_01-abc.9~z", "expectedCredential": "session" },
+    { "id": "cookie-empty", "channel": "session", "raw": "", "expectedCredential": "malformed" },
+    { "id": "cookie-whitespace", "channel": "session", "raw": "   ", "expectedCredential": "malformed" },
+    { "id": "cookie-semicolon", "channel": "session", "raw": "a;b", "expectedCredential": "malformed" },
+    { "id": "bearer-absent", "channel": "bearer", "raw": null, "expectedCredential": "none" },
+    { "id": "bearer-valid", "channel": "bearer", "raw": "eyJhbGciOiJFZERTQSJ9.e30.sig", "expectedCredential": "bearer" },
+    { "id": "bearer-empty", "channel": "bearer", "raw": "", "expectedCredential": "malformed" },
+    { "id": "bearer-with-space", "channel": "bearer", "raw": "tok with space", "expectedCredential": "malformed" }
+  ]
+}

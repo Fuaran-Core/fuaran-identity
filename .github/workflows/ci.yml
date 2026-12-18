@@ -1,0 +1,40 @@
+name: CI
+
+# The gate on every push to main and every pull request, on Linux and Windows: run.ps1, the same command a contributor
+# runs locally. It restores tools, sweeps the publication boundary, checks formatting, builds the solution, packs and
+# tests Fuaran.Identity on .NET, and transpiles and runs the shared suite and verdict corpus under Fable on Node.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Gate
+        shell: pwsh
+        run: ./run.ps1
