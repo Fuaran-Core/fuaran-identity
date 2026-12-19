@@ -1370,6 +1370,11 @@ let tests =
                         "SignInOptions fields"
 
                     Expect.equal
+                        (recordFields typeof<SessionReplacement>)
+                        [ "EndedSessionId"; "StartedSessionId" ]
+                        "SessionReplacement fields"
+
+                    Expect.equal
                         (recordFields typeof<AdapterOptions>)
                         [
                             "Store"
@@ -1383,6 +1388,8 @@ let tests =
                             "FormProtectedPaths"
                             "AllowedOrigins"
                             "CsrfSecret"
+                            "Connections"
+                            "OnSessionReplaced"
                         ]
                         "AdapterOptions fields"
 
@@ -1421,4 +1428,529 @@ let tests =
                 })
                 |> Async.AwaitTask
         }
+
+        testCaseAsync
+            "ConnectionRegister is thread-safe, isolates throwing closers, and permits re-entrant disposal without deadlock"
+        <| async {
+            let reg = ConnectionRegister.create ()
+            let s1 = SessionId "session-alpha"
+            let s2 = SessionId "session-beta"
+            let order = ResizeArray<string>()
+
+            let mutable h1Ref: IDisposable option = Option.None
+
+            let h1 =
+                reg
+                |> ConnectionRegister.register s1 (fun () ->
+                    order.Add "c1-before-dispose"
+                    // Re-entrant Dispose and CloseSession inside closer must never deadlock
+                    h1Ref |> Option.iter (fun d -> d.Dispose())
+                    reg.CloseSession s1 |> ignore
+                    order.Add "c1-after-dispose"
+                    failwith "simulated transport close exception")
+
+            h1Ref <- Some h1
+
+            let _h2 = reg |> ConnectionRegister.register s1 (fun () -> order.Add "c2")
+
+            let hSelf =
+                reg |> ConnectionRegister.register s1 (fun () -> order.Add "c-self-closed")
+
+            let mutable s2Closed = 0
+
+            let hS2 =
+                reg
+                |> ConnectionRegister.register s2 (fun () -> Interlocked.Increment(&s2Closed) |> ignore)
+
+            // Self-closing connection removes itself idempotently
+            hSelf.Dispose()
+            hSelf.Dispose()
+            Expect.equal (ConnectionRegister.countForSession s1 reg) 2 "s1 holds 2 remaining connections"
+            Expect.equal (ConnectionRegister.count reg) 3 "total count across s1 and s2 is 3"
+
+            let closedCount = ConnectionRegister.closeSession s1 reg
+            Expect.equal closedCount 2 "both remaining s1 connections closed"
+
+            Expect.equal
+                (List.ofSeq order)
+                [ "c1-before-dispose"; "c1-after-dispose"; "c2" ]
+                "registration order and exception isolation"
+
+            Expect.isFalse (ConnectionRegister.hasConnections s1 reg) "s1 removed after closeSession"
+            Expect.equal (Volatile.Read(&s2Closed)) 0 "s2 untouched when s1 closes"
+            Expect.equal (ConnectionRegister.activeSessions reg) [ s2 ] "only s2 remains active"
+
+            hS2.Dispose()
+            Expect.equal (ConnectionRegister.count reg) 0 "register empty after last disposal"
+
+            // Multi-threaded concurrent registration, self-disposal, and session close stress test
+            let workers = 16
+            let perWorker = 50
+            let mutable invoked = 0
+
+            let tasks = [|
+                for w in 0 .. workers - 1 ->
+                    Task.Run(fun () ->
+                        let sid = SessionId(sprintf "concurrent-%d" (w % 4))
+
+                        for i in 0 .. perWorker - 1 do
+                            let handle = reg.Register(sid, fun () -> Interlocked.Increment(&invoked) |> ignore)
+
+                            if i % 3 = 0 then
+                                handle.Dispose()
+                            elif i % 7 = 0 then
+                                reg.CloseSession sid |> ignore)
+            |]
+
+            do! Task.WhenAll(tasks) |> Async.AwaitTask
+
+            for sid in reg.ActiveSessions() do
+                reg.CloseSession sid |> ignore
+
+            Expect.equal reg.Count 0 "concurrent stress leaves zero leaked entries"
+            Expect.isTrue (Volatile.Read(&invoked) > 0) "concurrent closers executed cleanly"
+        }
+
+        testCaseAsync
+            "sign-out, revocation, and sign-in close connections BEFORE clearing or rotating cookies and BEFORE writing response, leaving other sessions of the same user untouched"
+        <| async {
+            do!
+                (task {
+                    let store = createInstrumentedStore ()
+                    let connections = ConnectionRegister.create ()
+                    let events = ConcurrentQueue<string>()
+                    let replacements = ConcurrentQueue<SessionReplacement>()
+
+                    let opts = {
+                        configuredOptions store.Store (fun () -> 3000L) with
+                            Connections = Some connections
+                            OnSessionReplaced = Some(fun repl -> replacements.Enqueue repl)
+                    }
+
+                    let builder = WebApplication.CreateBuilder()
+                    builder.WebHost.UseTestServer() |> ignore
+                    builder.Services.AddFuaranIdentitySessions(opts) |> ignore
+                    let app = builder.Build()
+                    app.UseFuaranIdentitySessions() |> ignore
+
+                    let mutable liveCtxForCloser: HttpContext option = Option.None
+
+                    app.MapGet(
+                        "/",
+                        Func<HttpContext, Task>(fun ctx -> ctx.Response.WriteAsync(SessionAdapter.resolvePrincipal ctx))
+                    )
+                    |> ignore
+
+                    app.MapGet(
+                        "/live/connect",
+                        Func<HttpContext, Task>(fun ctx ->
+                            let composite = SessionAdapter.resolveConnectionPrincipal ctx
+                            ctx.Response.WriteAsync composite)
+                    )
+                    |> ignore
+
+                    app.MapPost(
+                        "/auth/standin-signin",
+                        Func<HttpContext, Task>(fun ctx ->
+                            task {
+                                liveCtxForCloser <- Some ctx
+
+                                let subject = {
+                                    Issuer = "https://idp.example"
+                                    Id = "alice"
+                                }
+
+                                let! newId = SessionAdapter.signIn subject (SessionMethod.Custom "stand-in") ctx
+
+                                let setCookieNow = string ctx.Response.Headers.SetCookie
+
+                                Expect.isTrue
+                                    (setCookieNow.Contains(SessionId.value newId, StringComparison.Ordinal))
+                                    "cookie rotated after closer ran"
+
+                                Expect.isFalse ctx.Response.HasStarted "response not started before endpoint writes"
+                                events.Enqueue "2:signin-cookie-rotated"
+                                let csrf = SessionAdapter.antiForgeryToken ctx |> Option.defaultValue ""
+                                events.Enqueue "3:signin-response-writing"
+                                do! ctx.Response.WriteAsync(sprintf "%s|%s" (SessionId.value newId) csrf)
+                            }
+                            :> Task)
+                    )
+                    |> ignore
+
+                    app.MapPost(
+                        "/auth/custom-signout",
+                        Func<HttpContext, Task>(fun ctx ->
+                            task {
+                                liveCtxForCloser <- Some ctx
+                                do! SessionAdapter.signOut ctx
+                                let setCookieNow = string ctx.Response.Headers.SetCookie
+
+                                Expect.isTrue
+                                    (setCookieNow.Contains(opts.CookieName + "=", StringComparison.Ordinal))
+                                    "cookie deleted after closer ran"
+
+                                Expect.isFalse ctx.Response.HasStarted "response not started before status/write"
+                                events.Enqueue "2:signout-cookie-cleared"
+                                events.Enqueue "3:signout-response-writing"
+                                ctx.Response.StatusCode <- StatusCodes.Status204NoContent
+                            }
+                            :> Task)
+                    )
+                    |> ignore
+
+                    app.MapPost(
+                        "/auth/revoke-self",
+                        Func<HttpContext, Task>(fun ctx ->
+                            task {
+                                liveCtxForCloser <- Some ctx
+                                let raw = ctx.Request.Cookies[opts.CookieName]
+                                let! revoked = SessionAdapter.revokeSessionAsync (SessionId raw) ctx
+                                Expect.isTrue revoked "revokeSessionAsync reports session affected"
+                                let setCookieNow = string ctx.Response.Headers.SetCookie
+
+                                Expect.isTrue
+                                    (setCookieNow.Contains(opts.CookieName + "=", StringComparison.Ordinal))
+                                    "cookie deleted after closer ran"
+
+                                Expect.isFalse ctx.Response.HasStarted "response not started before status/write"
+                                events.Enqueue "2:revoke-cookie-cleared"
+                                events.Enqueue "3:revoke-response-writing"
+                                ctx.Response.StatusCode <- StatusCodes.Status204NoContent
+                            }
+                            :> Task)
+                    )
+                    |> ignore
+
+                    do! app.StartAsync()
+                    use client = app.GetTestClient()
+                    client.BaseAddress <- Uri "https://localhost"
+
+                    try
+                        // 1. Open anonymous session & register a closer verifying cookie is NOT yet rotated when closer fires
+                        use! anonResp = client.GetAsync "/"
+                        let anonSid = SessionId (parseSetCookie opts.CookieName anonResp).Value.Value
+
+                        let _anonReg =
+                            connections.Register(
+                                anonSid,
+                                fun () ->
+                                    let ctx = liveCtxForCloser.Value
+                                    let setCookieDuringClose = string ctx.Response.Headers.SetCookie
+
+                                    Expect.equal
+                                        setCookieDuringClose
+                                        ""
+                                        "Set-Cookie MUST NOT be written before closer runs at sign-in"
+
+                                    Expect.isFalse
+                                        ctx.Response.HasStarted
+                                        "response MUST NOT have started before closer runs at sign-in"
+
+                                    events.Enqueue "1:anon-connection-closed"
+                            )
+
+                        use signIn1 =
+                            new HttpRequestMessage(HttpMethod.Post, "/auth/standin-signin")
+                            |> withCookie opts.CookieName (SessionId.value anonSid)
+
+                        signIn1.Headers.Add("Origin", "https://localhost")
+                        use! signIn1Resp = client.SendAsync signIn1
+                        let! signIn1Body = signIn1Resp.Content.ReadAsStringAsync()
+                        let parts1 = signIn1Body.Split '|'
+                        let device1Sid = SessionId parts1.[0]
+                        let device1Csrf = parts1.[1]
+
+                        Expect.equal
+                            (events |> Seq.toList)
+                            [
+                                "1:anon-connection-closed"
+                                "2:signin-cookie-rotated"
+                                "3:signin-response-writing"
+                            ]
+                            "exact order at sign-in replacement: close connections -> rotate cookie -> write response"
+
+                        Expect.equal
+                            (replacements |> Seq.toList)
+                            [
+                                {
+                                    EndedSessionId = anonSid
+                                    StartedSessionId = device1Sid
+                                }
+                            ]
+                            "OnSessionReplaced reports ended anonymous session and started signed-in session"
+
+                        // 2. Second device signs in as the SAME user (alice), with no prior cookie (no replacement notice!)
+                        let mutable dummy = Unchecked.defaultof<string>
+
+                        while events.TryDequeue(&dummy) do
+                            ()
+
+                        use signIn2 = new HttpRequestMessage(HttpMethod.Post, "/auth/standin-signin")
+                        signIn2.Headers.Add("Origin", "https://localhost")
+                        use! signIn2Resp = client.SendAsync signIn2
+                        let! signIn2Body = signIn2Resp.Content.ReadAsStringAsync()
+                        let parts2 = signIn2Body.Split '|'
+                        let device2Sid = SessionId parts2.[0]
+                        let device2Csrf = parts2.[1]
+
+                        Expect.equal
+                            replacements.Count
+                            1
+                            "signing in with no prior session does not emit OnSessionReplaced"
+
+                        // Attacker check: signing in with a forged unknown cookie or revoked cookie must NOT emit OnSessionReplaced
+                        use forgedSignIn =
+                            new HttpRequestMessage(HttpMethod.Post, "/auth/standin-signin")
+                            |> withCookie opts.CookieName "forged-session-id-not-in-store"
+
+                        forgedSignIn.Headers.Add("Origin", "https://localhost")
+                        use! _forgedResp = client.SendAsync forgedSignIn
+
+                        Expect.equal
+                            replacements.Count
+                            1
+                            "forged unknown session cookie must NEVER trigger OnSessionReplaced"
+
+                        // Register connections on both device 1 and device 2 for alice
+                        while events.TryDequeue(&dummy) do
+                            ()
+
+                        let mutable device2Closed = 0
+
+                        let _d1Reg =
+                            connections.Register(
+                                device1Sid,
+                                fun () ->
+                                    let ctx = liveCtxForCloser.Value
+                                    let setCookieDuringClose = string ctx.Response.Headers.SetCookie
+
+                                    Expect.equal
+                                        setCookieDuringClose
+                                        ""
+                                        "Set-Cookie MUST NOT be deleted before closer runs at sign-out"
+
+                                    Expect.isFalse
+                                        ctx.Response.HasStarted
+                                        "response MUST NOT have started before closer runs at sign-out"
+
+                                    events.Enqueue "1:device1-connection-closed"
+                            )
+
+                        let _d2Reg =
+                            connections.Register(device2Sid, fun () -> Interlocked.Increment(&device2Closed) |> ignore)
+
+                        // Sign out on device 1
+                        use signOut1 =
+                            new HttpRequestMessage(HttpMethod.Post, "/auth/custom-signout")
+                            |> withCookie opts.CookieName (SessionId.value device1Sid)
+
+                        signOut1.Headers.Add("Origin", "https://localhost")
+
+                        signOut1.Content <-
+                            new FormUrlEncodedContent([ KeyValuePair(opts.AntiForgeryFieldName, device1Csrf) ])
+
+                        use! signOut1Resp = client.SendAsync signOut1
+                        Expect.equal signOut1Resp.StatusCode HttpStatusCode.NoContent "device 1 sign-out succeeds"
+
+                        Expect.equal
+                            (events |> Seq.toList)
+                            [
+                                "1:device1-connection-closed"
+                                "2:signout-cookie-cleared"
+                                "3:signout-response-writing"
+                            ]
+                            "exact order at sign-out: close connections -> clear cookie -> write response"
+
+                        Expect.equal
+                            (Volatile.Read(&device2Closed))
+                            0
+                            "device 2 connection of same user untouched by device 1 sign-out"
+
+                        Expect.isTrue (connections.HasConnections device2Sid) "device 2 remains registered"
+
+                        // Explicit revocation on device 2 enforces the exact same order
+                        while events.TryDequeue(&dummy) do
+                            ()
+
+                        connections.CloseSession device2Sid |> ignore
+                        device2Closed <- 0
+
+                        let _d2RegOrder =
+                            connections.Register(
+                                device2Sid,
+                                fun () ->
+                                    let ctx = liveCtxForCloser.Value
+
+                                    Expect.equal
+                                        (string ctx.Response.Headers.SetCookie)
+                                        ""
+                                        "Set-Cookie empty during revoke closer"
+
+                                    Expect.isFalse ctx.Response.HasStarted "response unstarted during revoke closer"
+                                    events.Enqueue "1:device2-revoked-closed"
+                            )
+
+                        use revoke2 =
+                            new HttpRequestMessage(HttpMethod.Post, "/auth/revoke-self")
+                            |> withCookie opts.CookieName (SessionId.value device2Sid)
+
+                        revoke2.Headers.Add("Origin", "https://localhost")
+
+                        revoke2.Content <-
+                            new FormUrlEncodedContent([ KeyValuePair(opts.AntiForgeryFieldName, device2Csrf) ])
+
+                        use! revoke2Resp = client.SendAsync revoke2
+                        Expect.equal revoke2Resp.StatusCode HttpStatusCode.NoContent "device 2 explicit revoke succeeds"
+
+                        Expect.equal
+                            (events |> Seq.toList)
+                            [
+                                "1:device2-revoked-closed"
+                                "2:revoke-cookie-cleared"
+                                "3:revoke-response-writing"
+                            ]
+                            "exact order at explicit revocation: close connections -> clear cookie -> write response"
+                    finally
+                        app.StopAsync().GetAwaiter().GetResult()
+                        (app :> IDisposable).Dispose()
+                })
+                |> Async.AwaitTask
+        }
+
+        testCaseAsync
+            "sweep records active use without moving ExpiresAt, closes connections at absolute limit, and canPush blocks pre-sweep pushes"
+        <| async {
+            do!
+                (task {
+                    let store = MemoryStore.createSessions ()
+                    let connections = ConnectionRegister.create ()
+                    let mutable now = 1000L
+
+                    let opts = {
+                        configuredOptions store (fun () -> Volatile.Read(&now)) with
+                            IdleLimit = 600L
+                            AbsoluteLimit = 3600L
+                            Connections = Some connections
+                    }
+
+                    use! host = startTestHost opts
+
+                    // Issue session at t = 1000 (IdleLimit = 600 -> initial idle at 1600; ExpiresAt = 4600)
+                    use! anonResp = host.Client.GetAsync "/"
+                    let sid = SessionId (parseSetCookie opts.CookieName anonResp).Value.Value
+                    let mutable closed = 0
+
+                    use _reg =
+                        connections.Register(sid, fun () -> Interlocked.Increment(&closed) |> ignore)
+
+                    // Sweep across IdleLimit at t = 1500 and t = 2200 while open connection is registered
+                    Volatile.Write(&now, 1500L)
+                    SessionAdapter.sweep 1500L host.App.Services
+                    Volatile.Write(&now, 2200L)
+                    SessionAdapter.sweep 2200L host.App.Services
+
+                    Expect.equal (Volatile.Read(&closed)) 0 "watcher connection stays open across IdleLimit"
+                    let! afterSweep = store.Find sid |> Async.StartAsTask
+                    Expect.equal afterSweep.Value.LastUsedAt 2200L "sweep updated LastUsedAt to 2200"
+                    Expect.equal afterSweep.Value.ExpiresAt 4600L "sweep NEVER extends ExpiresAt"
+                    Expect.isTrue (SessionAdapter.canPush 2500L sid host.App.Services) "canPush true while active"
+
+                    // At t = 4599 (1 tick before ExpiresAt): still active
+                    Expect.isTrue (SessionAdapter.canPush 4599L sid host.App.Services) "canPush true at ExpiresAt - 1"
+                    Expect.equal (Volatile.Read(&closed)) 0 "connection still open at ExpiresAt - 1"
+
+                    // At t = 4600 (exact ExpiresAt boundary), BEFORE next sweep runs: canPush returns false and closes immediately!
+                    Expect.isFalse
+                        (SessionAdapter.canPush 4600L sid host.App.Services)
+                        "canPush false at exact ExpiresAt before sweep"
+
+                    Expect.equal (Volatile.Read(&closed)) 1 "canPush immediately closed expired session connection"
+                    Expect.isFalse (connections.HasConnections sid) "expired session removed from ConnectionRegister"
+
+                    // Verify sweep itself also closes at exact ExpiresAt when no prior canPush ran
+                    Volatile.Write(&now, 5000L)
+                    use! anonResp2 = host.Client.GetAsync "/"
+                    let sid2 = SessionId (parseSetCookie opts.CookieName anonResp2).Value.Value
+                    let mutable closed2 = 0
+
+                    use _reg2 =
+                        connections.Register(sid2, fun () -> Interlocked.Increment(&closed2) |> ignore)
+
+                    SessionAdapter.sweep 8599L host.App.Services
+                    Expect.equal (Volatile.Read(&closed2)) 0 "open at ExpiresAt - 1 (8599)"
+                    SessionAdapter.sweep 8600L host.App.Services
+                    Expect.equal (Volatile.Read(&closed2)) 1 "sweep closed connection at exact ExpiresAt (8600)"
+                })
+                |> Async.AwaitTask
+        }
+
+        testCase
+            "composite connection principal string round-trips byte-for-byte and stays disjoint from bare principal forms"
+        <| fun () ->
+            let sid = SessionId "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_~."
+
+            let subjects = [
+                {
+                    Issuer = "https://idp.example"
+                    Id = "alice"
+                }
+                {
+                    Issuer = "https://idp.example:8443/path|pipe"
+                    Id = "user:1|s:2:ab|anon:z"
+                }
+                {
+                    Issuer = "https:// emoji-\U0001F680.example"
+                    Id = "sub-\U0001F3BC"
+                }
+            ]
+
+            for subj in subjects do
+                let corePrincipal = Subject.format subj
+                let composite = SessionAdapter.formatConnectionPrincipal sid corePrincipal
+                Expect.isTrue (composite.StartsWith("s:", StringComparison.Ordinal)) "composite starts with s:"
+                Expect.isNone (PrincipalForm.tryParse composite) "composite never parses as a bare PrincipalForm"
+
+                match SessionAdapter.trySplitConnectionPrincipal composite with
+                | Option.None -> failtestf "expected composite '%s' to split" composite
+                | Some(parsedSid, parsedPrincipal) ->
+                    Expect.equal parsedSid sid "SessionId round-trips"
+
+                    Expect.equal
+                        parsedPrincipal
+                        corePrincipal
+                        "principal half is byte-for-byte identical to Subject.format"
+
+                // Bare Subject string (even one containing pipes and digits!) must never parse as a composite string
+                Expect.isNone
+                    (SessionAdapter.trySplitConnectionPrincipal corePrincipal)
+                    "bare Subject string rejected by trySplitConnectionPrincipal"
+
+            let trickyBare = Subject.format { Issuer = "stub"; Id = "|4:stubbob" }
+            Expect.isNone (SessionAdapter.trySplitConnectionPrincipal trickyBare) "4:stub|4:stubbob rejected"
+
+            let anonPrincipal = SessionId.formatAnonymous sid
+            let anonComposite = SessionAdapter.formatConnectionPrincipal sid anonPrincipal
+
+            Expect.equal
+                (SessionAdapter.trySplitConnectionPrincipal anonComposite)
+                (Some(sid, anonPrincipal))
+                "anonymous composite round-trips"
+
+            Expect.isNone (SessionAdapter.trySplitConnectionPrincipal anonPrincipal) "bare anonymous string rejected"
+            Expect.isNone (SessionAdapter.trySplitConnectionPrincipal "") "empty refused string rejected"
+
+            Expect.isNone
+                (SessionAdapter.trySplitConnectionPrincipal "s:04:abcd|4:stubuser")
+                "leading zero length rejected"
+
+            Expect.isNone
+                (SessionAdapter.trySplitConnectionPrincipal "s:4:bad!|4:stubuser")
+                "invalid SessionId token rejected"
+
+            Expect.isNone (SessionAdapter.trySplitConnectionPrincipal "s:4:abcd:4:stubuser") "wrong delimiter rejected"
+
+            Expect.isNone
+                (SessionAdapter.trySplitConnectionPrincipal "s:4:abcd|not-a-valid-principal")
+                "invalid principal half rejected"
     ]

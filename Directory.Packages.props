@@ -5,6 +5,11 @@
     <!-- TEST-ONLY. Fable.Core gives the Node runner its host interop and exit code; TestHost runs ASP.NET Core in memory. -->
     <PackageVersion Include="Expecto" Version="10.2.3" />
     <PackageVersion Include="Fable.Core" Version="5.0.0" />
+    <PackageVersion Include="Fuaran.MVU" Version="0.5.1" />
+    <PackageVersion Include="Fuaran.MVU.Remote" Version="0.5.1" />
+    <PackageVersion Include="Fuaran.MVU.Session" Version="0.5.1" />
+    <PackageVersion Include="Fuaran.UI.ServerDriven" Version="0.121.0" />
+    <PackageVersion Include="Fuaran.UI.ServerDriven.AspNetCore" Version="0.121.0" />
     <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.0" />
   </ItemGroup>
 </Project>

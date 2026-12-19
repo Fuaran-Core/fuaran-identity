@@ -31,16 +31,20 @@ type internal SessionRuntime
         options: AdapterOptions,
         classification: ConfigClassification,
         csrfSecret: byte[],
+        connections: ConnectionRegister,
         normalizedPaths: (string * PathRule) list,
         normalizedFormPaths: string list,
         normalizedSignInCallbacks: string list,
         normalizedAllowedOrigins: Set<string>
     ) =
     let mutable startupLogged = 0
+    let storeGate = new SemaphoreSlim(1, 1)
 
     member _.Options = options
     member _.Classification = classification
     member _.CsrfSecret = csrfSecret
+    member _.Connections = connections
+    member _.StoreGate = storeGate
     member _.NormalizedPaths = normalizedPaths
     member _.NormalizedFormPaths = normalizedFormPaths
     member _.NormalizedSignInCallbacks = normalizedSignInCallbacks
@@ -50,8 +54,9 @@ type internal SessionRuntime
         Interlocked.CompareExchange(&startupLogged, 1, 0) = 0
 
 /// ASP.NET Core cookie session adapter over `Fuaran.Identity`: classified startup validation, single-lookup
-/// per-request session decisions, anonymous session issuance, sign-in and sign-out transitions, cross-site
-/// and constant-time form anti-forgery checks, opaque 401 and 403 refusals, and host principal projections.
+/// per-request session decisions, anonymous session issuance, sign-in and sign-out transitions, deterministic
+/// live-connection termination and active-use sweeps, cross-site and constant-time form anti-forgery checks,
+/// opaque 401 and 403 refusals, and host principal projections.
 module SessionAdapter =
 
     let private requestStateKey = obj ()
@@ -134,10 +139,16 @@ module SessionAdapter =
                 | Error _ -> Option.None)
             |> Set.ofList
 
+        let connections =
+            match options.Connections with
+            | Some reg when not (obj.ReferenceEquals(reg, null)) -> reg
+            | _ -> ConnectionRegister.create ()
+
         SessionRuntime(
             options,
             classification,
             csrfSecret,
+            connections,
             normalizedPaths,
             normalizedFormPaths,
             normalizedSignInCallbacks,
@@ -170,6 +181,16 @@ module SessionAdapter =
         | ConfigClassification.Invalid defects ->
             raise (InvalidOperationException(AdapterConfig.formatDefectsMessage defects))
 
+    let private requireRuntimeFromServices (services: IServiceProvider) : SessionRuntime =
+        if isNull services then
+            nullArg (nameof services)
+
+        match services.GetService(typeof<SessionRuntime>) with
+        | :? SessionRuntime as runtime -> runtime
+        | _ ->
+            invalidOp
+                "Fuaran.Identity.AspNetCore is not registered on this host; call AddFuaranIdentitySessions on IServiceCollection."
+
     let private requireRuntime (ctx: HttpContext) : SessionRuntime =
         if isNull ctx then
             nullArg (nameof ctx)
@@ -178,11 +199,19 @@ module SessionAdapter =
             invalidOp
                 "HttpContext.RequestServices is null; register Fuaran.Identity.AspNetCore via AddFuaranIdentitySessions."
 
-        match ctx.RequestServices.GetService(typeof<SessionRuntime>) with
-        | :? SessionRuntime as runtime -> runtime
-        | _ ->
-            invalidOp
-                "Fuaran.Identity.AspNetCore is not registered on this host; call AddFuaranIdentitySessions on IServiceCollection."
+        requireRuntimeFromServices ctx.RequestServices
+
+    let private withStoreGateAsync (gateOpt: SemaphoreSlim option) (work: unit -> Task<'T>) : Task<'T> =
+        match gateOpt with
+        | Option.None -> work ()
+        | Some gate -> task {
+            do! gate.WaitAsync()
+
+            try
+                return! work ()
+            finally
+                gate.Release() |> ignore
+          }
 
     let private computeExpiresAt (now: int64) (absoluteLimit: int64) : int64 =
         if absoluteLimit <= 0L then
@@ -289,31 +318,37 @@ module SessionAdapter =
 
             let! state =
                 match credential, runtime.Options.Store with
-                | Credential.Session sessionId, Some store -> task {
-                    let! recordOpt = store.Find sessionId |> Async.StartAsTask
-                    let decision = Session.decide now credential recordOpt
+                | Credential.Session sessionId, Some store ->
+                    withStoreGateAsync (Some runtime.StoreGate) (fun () -> task {
+                        let! recordOpt = store.Find sessionId |> Async.StartAsTask
+                        let decision = Session.decide now credential recordOpt
 
-                    match decision, recordOpt with
-                    | Decision.Admitted _, Some record
-                    | Decision.Anonymous _, Some record ->
-                        let updated = SessionRecord.recordUse now record
-                        do! store.Put updated.Id updated |> Async.StartAsTask
-                        let csrf = computeCsrfToken runtime.CsrfSecret sessionId
+                        match decision, recordOpt with
+                        | Decision.Admitted _, Some record
+                        | Decision.Anonymous _, Some record ->
+                            let updated =
+                                if now > record.LastUsedAt then
+                                    SessionRecord.recordUse now record
+                                else
+                                    record
 
-                        return {
-                            Decision = decision
-                            SessionId = Some sessionId
-                            Record = Some updated
-                            CsrfToken = Some csrf
-                        }
-                    | _ ->
-                        return {
-                            Decision = decision
-                            SessionId = Option.None
-                            Record = Option.None
-                            CsrfToken = Option.None
-                        }
-                  }
+                            do! store.Put updated.Id updated |> Async.StartAsTask
+                            let csrf = computeCsrfToken runtime.CsrfSecret sessionId
+
+                            return {
+                                Decision = decision
+                                SessionId = Some sessionId
+                                Record = Some updated
+                                CsrfToken = Some csrf
+                            }
+                        | _ ->
+                            return {
+                                Decision = decision
+                                SessionId = Option.None
+                                Record = Option.None
+                                CsrfToken = Option.None
+                            }
+                    })
                 | _ ->
                     let decision = Session.decide now credential Option.None
 
@@ -341,7 +376,10 @@ module SessionAdapter =
             let record =
                 SessionRecord.issueAnonymous sessionId expiresAt runtime.Options.IdleLimit now
 
-            do! store.Put record.Id record |> Async.StartAsTask
+            do!
+                withStoreGateAsync (Some runtime.StoreGate) (fun () -> task {
+                    do! store.Put record.Id record |> Async.StartAsTask
+                })
 
             ctx.Response.Cookies.Append(runtime.Options.CookieName, SessionId.value sessionId, cookieOptions ())
 
@@ -434,9 +472,132 @@ module SessionAdapter =
         let runtime = requireRuntime ctx
         (evaluateOnceAsync runtime ctx).GetAwaiter().GetResult().CsrfToken
 
+    /// Return the host's `ConnectionRegister` from its `IServiceProvider`.
+    let connectionRegisterFromServices (services: IServiceProvider) : ConnectionRegister =
+        (requireRuntimeFromServices services).Connections
+
+    /// Return the host's `ConnectionRegister` from `HttpContext`.
+    let connectionRegister (ctx: HttpContext) : ConnectionRegister = (requireRuntime ctx).Connections
+
+    /// Register an open connection under `sessionId` on the host's `ConnectionRegister`, returning an `IDisposable`
+    /// that removes the entry when the connection closes on its own.
+    let registerConnection (sessionId: SessionId) (close: unit -> unit) (services: IServiceProvider) : IDisposable =
+        (connectionRegisterFromServices services).Register(sessionId, close)
+
+    /// Format a `SessionId` and a canonical principal string (`Subject.format` or `SessionId.formatAnonymous`) into
+    /// an injective composite connection-principal string (`s:<sid-len>:<session-id>|<principal-string>`).
+    /// Begins with `"s:"`, so it is strictly disjoint from bare subject strings (`'1'..'9'`), bare anonymous session
+    /// strings (`"anon:"`), and the empty refused string `""`.
+    let formatConnectionPrincipal (sessionId: SessionId) (principalString: string) : string =
+        if not (SessionId.isValidId sessionId) then
+            invalidArg (nameof sessionId) "SessionId must hold a well-formed session identifier token."
+
+        match PrincipalForm.tryParse principalString with
+        | Some form when String.Equals(PrincipalForm.format form, principalString, StringComparison.Ordinal) ->
+            let rawSid = SessionId.value sessionId
+            "s:" + string rawSid.Length + ":" + rawSid + "|" + principalString
+        | _ ->
+            invalidArg
+                (nameof principalString)
+                "principalString must be a canonical Subject or anonymous SessionId principal string."
+
+    /// Split a composite connection-principal string (`s:<sid-len>:<session-id>|<principal-string>`) back into
+    /// `(sessionId, principalString)`, where `principalString` is byte-for-byte identical to the canonical core
+    /// principal string form (`Subject.format` or `SessionId.formatAnonymous`), or `None` when empty or malformed.
+    let trySplitConnectionPrincipal (connectionPrincipal: string) : (SessionId * string) option =
+        if isNull connectionPrincipal then
+            Option.None
+        else
+            let totalLen = connectionPrincipal.Length
+
+            if
+                totalLen < 10
+                || connectionPrincipal.[0] <> 's'
+                || connectionPrincipal.[1] <> ':'
+                || connectionPrincipal.[2] < '1'
+                || connectionPrincipal.[2] > '9'
+            then
+                Option.None
+            else
+                let mutable i = 2
+                let mutable acc = 0
+                let mutable overflow = false
+
+                while i < totalLen
+                      && connectionPrincipal.[i] >= '0'
+                      && connectionPrincipal.[i] <= '9'
+                      && not overflow do
+                    let digit = int connectionPrincipal.[i] - int '0'
+                    acc <- acc * 10 + digit
+
+                    if acc > SessionId.MaxLength then
+                        overflow <- true
+
+                    i <- i + 1
+
+                if overflow || acc < 1 || i >= totalLen || connectionPrincipal.[i] <> ':' then
+                    Option.None
+                else
+                    let sidStart = i + 1
+                    let sepIdx = sidStart + acc
+
+                    if sepIdx >= totalLen - 1 || connectionPrincipal.[sepIdx] <> '|' then
+                        Option.None
+                    else
+                        let rawSid = connectionPrincipal.Substring(sidStart, acc)
+                        let principalPart = connectionPrincipal.Substring(sepIdx + 1)
+
+                        match SessionId.tryCreate rawSid, PrincipalForm.tryParse principalPart with
+                        | Some sid, Some form when
+                            String.Equals(PrincipalForm.format form, principalPart, StringComparison.Ordinal)
+                            ->
+                            Some(sid, principalPart)
+                        | _ -> Option.None
+
+    /// Project the request's session decision to `Some` composite connection-principal string naming both the active
+    /// `SessionId` and the canonical core principal string when admitted or anonymous, or `None` when refused.
+    let tryConnectionPrincipal (ctx: HttpContext) : string option =
+        let runtime = requireRuntime ctx
+        let state = (evaluateOnceAsync runtime ctx).GetAwaiter().GetResult()
+
+        match state.SessionId, Decision.tryPrincipalString state.Decision with
+        | Some sessionId, Some principalString -> Some(formatConnectionPrincipal sessionId principalString)
+        | _ -> Option.None
+
+    /// Project the request's session decision to a composite connection-principal string naming both the active
+    /// `SessionId` and the canonical core principal string, or `""` when refused. Suitable directly as a transport's
+    /// `HttpContext -> string` principal resolver so the transport binds its connection token to the session while
+    /// `trySplitConnectionPrincipal` hands the host back `(SessionId, principalString)`.
+    let resolveConnectionPrincipal (ctx: HttpContext) : string =
+        match tryConnectionPrincipal ctx with
+        | Some composite -> composite
+        | Option.None -> ""
+
+    let private tryCookieSessionId (runtime: SessionRuntime) (ctx: HttpContext) : SessionId option =
+        match Credential.parseSession (readRawCookieValue runtime.Options.CookieName ctx) with
+        | Credential.Session id -> Some id
+        | _ -> Option.None
+
+    let private tryCachedSessionId (ctx: HttpContext) : SessionId option =
+        match ctx.Items.TryGetValue requestStateKey with
+        | true, (:? RequestSessionState as cached) -> cached.SessionId
+        | _ -> Option.None
+
+    let private clearSessionCookieAndCache (runtime: SessionRuntime) (ctx: HttpContext) : unit =
+        ctx.Response.Cookies.Delete(runtime.Options.CookieName, cookieOptions ())
+
+        ctx.Items[requestStateKey] <-
+            box {
+                Decision = Decision.Refused Refusal.Revoked
+                SessionId = Option.None
+                Record = Option.None
+                CsrfToken = Option.None
+            }
+
     /// Sign in `subject` under `method`: mints a new cryptographic session identifier, removes any prior session record
-    /// so the old identifier is dead from this response onward, stores the new `SessionRecord`, sets the cookie, and
-    /// updates `HttpContext.Items`.
+    /// so the old identifier is dead from this response onward, stores the new `SessionRecord`, closes every open
+    /// connection of the ended session BEFORE rotating the session cookie and BEFORE writing the response, and notifies
+    /// `AdapterOptions.OnSessionReplaced` when an active prior session was replaced.
     let signIn (subject: Subject) (method: SessionMethod) (ctx: HttpContext) : Task<SessionId> =
         let runtime = requireRuntime ctx
 
@@ -455,39 +616,78 @@ module SessionAdapter =
             | Option.None -> invalidOp "Session store is not configured."
 
         task {
-            let priorIdOpt, cachedRecordOpt =
-                match ctx.Items.TryGetValue requestStateKey with
-                | true, (:? RequestSessionState as cached) -> cached.SessionId, cached.Record
-                | _ ->
-                    match Credential.parseSession (readRawCookieValue runtime.Options.CookieName ctx) with
-                    | Credential.Session id -> Some id, Option.None
-                    | _ -> Option.None, Option.None
+            let rawCookieIdOpt = tryCookieSessionId runtime ctx
 
-            let! priorRecordOpt =
-                match priorIdOpt, cachedRecordOpt with
-                | _, Some r -> Task.FromResult(Some r)
-                | Some oldId, Option.None -> store.Find oldId |> Async.StartAsTask
-                | Option.None, Option.None -> Task.FromResult Option.None
+            let hadCachedState, cachedIdOpt, cachedRecordOpt =
+                match ctx.Items.TryGetValue requestStateKey with
+                | true, (:? RequestSessionState as cached) -> true, cached.SessionId, cached.Record
+                | _ -> false, Option.None, Option.None
+
+            let candidateOldIdOpt =
+                match cachedIdOpt with
+                | Some id -> Some id
+                | Option.None -> rawCookieIdOpt
 
             let mutable newId = mintSessionId ()
 
-            while Some newId = priorIdOpt do
+            while Some newId = candidateOldIdOpt || Some newId = rawCookieIdOpt do
                 newId <- mintSessionId ()
 
             let now = runtime.Options.Clock()
             let expiresAt = computeExpiresAt now runtime.Options.AbsoluteLimit
 
-            let newRecord =
-                match priorRecordOpt with
-                | Some previous ->
-                    SessionRecord.replace newId (Some subject) method expiresAt runtime.Options.IdleLimit now previous
-                | Option.None -> SessionRecord.issue newId (Some subject) method expiresAt runtime.Options.IdleLimit now
+            let! activePriorRecordOpt, newRecord =
+                withStoreGateAsync (Some runtime.StoreGate) (fun () -> task {
+                    let! verifiedPriorOpt =
+                        match cachedRecordOpt with
+                        | Some activeRecord -> Task.FromResult(Some activeRecord)
+                        | Option.None when hadCachedState -> Task.FromResult Option.None
+                        | Option.None ->
+                            match candidateOldIdOpt with
+                            | Option.None -> Task.FromResult Option.None
+                            | Some oldId -> task {
+                                let! foundOpt = store.Find oldId |> Async.StartAsTask
 
-            match priorIdOpt with
-            | Some oldId -> do! store.Remove oldId |> Async.StartAsTask
+                                match Session.decide now (Credential.Session oldId) foundOpt, foundOpt with
+                                | (Decision.Admitted _ | Decision.Anonymous _), Some activeRecord ->
+                                    return Some activeRecord
+                                | _ -> return Option.None
+                              }
+
+                    let created =
+                        match verifiedPriorOpt with
+                        | Some previous ->
+                            SessionRecord.replace
+                                newId
+                                (Some subject)
+                                method
+                                expiresAt
+                                runtime.Options.IdleLimit
+                                now
+                                previous
+                        | Option.None ->
+                            SessionRecord.issue newId (Some subject) method expiresAt runtime.Options.IdleLimit now
+
+                    match candidateOldIdOpt with
+                    | Some oldId -> do! store.Remove oldId |> Async.StartAsTask
+                    | Option.None -> ()
+
+                    match rawCookieIdOpt with
+                    | Some rawId when Some rawId <> candidateOldIdOpt -> do! store.Remove rawId |> Async.StartAsTask
+                    | _ -> ()
+
+                    do! store.Put created.Id created |> Async.StartAsTask
+                    return verifiedPriorOpt, created
+                })
+
+            // Mandatory termination order: close ended session connections FIRST, rotate cookie SECOND, write response THIRD.
+            match candidateOldIdOpt with
+            | Some oldId -> runtime.Connections.CloseSession oldId |> ignore
             | Option.None -> ()
 
-            do! store.Put newRecord.Id newRecord |> Async.StartAsTask
+            match rawCookieIdOpt with
+            | Some rawId when Some rawId <> candidateOldIdOpt -> runtime.Connections.CloseSession rawId |> ignore
+            | _ -> ()
 
             ctx.Response.Cookies.Append(runtime.Options.CookieName, SessionId.value newId, cookieOptions ())
 
@@ -501,48 +701,275 @@ module SessionAdapter =
             }
 
             ctx.Items[requestStateKey] <- box updatedState
+
+            match activePriorRecordOpt, runtime.Options.OnSessionReplaced with
+            | Some previous, Some onReplaced ->
+                onReplaced {
+                    EndedSessionId = previous.Id
+                    StartedSessionId = newId
+                }
+            | _ -> ()
+
             return newId
         }
 
-    /// Revoke the current session record in `SessionStore`, delete the session cookie, and clear cached admission on `HttpContext.Items`.
+    let private revokeInStoreAndCloseAsync
+        (gateOpt: SemaphoreSlim option)
+        (now: int64)
+        (storeOpt: SessionStore option)
+        (connections: ConnectionRegister)
+        (sessionId: SessionId)
+        : Task<bool> =
+        if not (SessionId.isValidId sessionId) then
+            invalidArg (nameof sessionId) "SessionId must hold a well-formed session identifier token."
+
+        task {
+            let! revokedInStore =
+                match storeOpt with
+                | Option.None -> Task.FromResult false
+                | Some store ->
+                    withStoreGateAsync gateOpt (fun () -> task {
+                        let! recordOpt = store.Find sessionId |> Async.StartAsTask
+
+                        match recordOpt with
+                        | Some record ->
+                            let revoked = SessionRecord.revoke now record
+                            do! store.Put revoked.Id revoked |> Async.StartAsTask
+                            return true
+                        | Option.None -> return false
+                    })
+
+            let closedCount = connections.CloseSession sessionId
+            return revokedInStore || closedCount > 0
+        }
+
+    /// Explicitly revoke `sessionId` at clock reading `now` in `store` and close all of `sessionId`'s connections in
+    /// `connections`, leaving every other session's connections untouched. Returns `true` if a stored record was
+    /// revoked or at least one open connection was closed.
+    let revokeStoreSessionAsync
+        (now: int64)
+        (store: SessionStore)
+        (connections: ConnectionRegister)
+        (sessionId: SessionId)
+        : Task<bool> =
+        if obj.ReferenceEquals(connections, null) then
+            nullArg (nameof connections)
+
+        revokeInStoreAndCloseAsync Option.None now (Some store) connections sessionId
+
+    /// Explicitly revoke `sessionId` at clock reading `now` on the host's configured `SessionStore` and close all of
+    /// `sessionId`'s connections in the host's `ConnectionRegister`, leaving every other session's connections untouched.
+    let revokeSessionByIdAsync (now: int64) (sessionId: SessionId) (services: IServiceProvider) : Task<bool> =
+        let runtime = requireRuntimeFromServices services
+        revokeInStoreAndCloseAsync (Some runtime.StoreGate) now runtime.Options.Store runtime.Connections sessionId
+
+    /// Explicitly revoke `sessionId` during an HTTP request: marks `sessionId` revoked in `SessionStore`, closes all
+    /// of `sessionId`'s registered connections FIRST, and—when `sessionId` is the current request's own session—deletes
+    /// the session cookie and clears `HttpContext.Items` BEFORE the response is written. Another session is untouched.
+    let revokeSessionAsync (sessionId: SessionId) (ctx: HttpContext) : Task<bool> =
+        let runtime = requireRuntime ctx
+
+        if not (SessionId.isValidId sessionId) then
+            invalidArg (nameof sessionId) "SessionId must hold a well-formed session identifier token."
+
+        task {
+            let rawCookieIdOpt = tryCookieSessionId runtime ctx
+            let cachedIdOpt = tryCachedSessionId ctx
+
+            let isCurrentRequestSession =
+                cachedIdOpt = Some sessionId || rawCookieIdOpt = Some sessionId
+
+            let now = runtime.Options.Clock()
+
+            let! affected =
+                revokeInStoreAndCloseAsync
+                    (Some runtime.StoreGate)
+                    now
+                    runtime.Options.Store
+                    runtime.Connections
+                    sessionId
+
+            if isCurrentRequestSession then
+                clearSessionCookieAndCache runtime ctx
+
+            return affected
+        }
+
+    /// Revoke the current session record in `SessionStore`, close every registered connection of that session FIRST,
+    /// then delete the session cookie and clear cached admission on `HttpContext.Items` BEFORE the response is written.
     let signOut (ctx: HttpContext) : Task =
         let runtime = requireRuntime ctx
 
         task {
-            let sessionIdOpt, cachedRecordOpt =
-                match ctx.Items.TryGetValue requestStateKey with
-                | true, (:? RequestSessionState as cached) -> cached.SessionId, cached.Record
-                | _ ->
-                    match Credential.parseSession (readRawCookieValue runtime.Options.CookieName ctx) with
-                    | Credential.Session id -> Some id, Option.None
-                    | _ -> Option.None, Option.None
+            let sessionIdOpt =
+                match tryCachedSessionId ctx with
+                | Some id -> Some id
+                | Option.None -> tryCookieSessionId runtime ctx
 
-            match sessionIdOpt, runtime.Options.Store with
-            | Some sessionId, Some store ->
-                let! recordOpt =
-                    match cachedRecordOpt with
-                    | Some r -> Task.FromResult(Some r)
-                    | Option.None -> store.Find sessionId |> Async.StartAsTask
+            match sessionIdOpt with
+            | Some sessionId ->
+                let now = runtime.Options.Clock()
 
-                match recordOpt with
-                | Some record ->
-                    let now = runtime.Options.Clock()
-                    let revoked = SessionRecord.revoke now record
-                    do! store.Put revoked.Id revoked |> Async.StartAsTask
-                | Option.None -> ()
-            | _ -> ()
+                let! _ =
+                    revokeInStoreAndCloseAsync
+                        (Some runtime.StoreGate)
+                        now
+                        runtime.Options.Store
+                        runtime.Connections
+                        sessionId
 
-            ctx.Response.Cookies.Delete(runtime.Options.CookieName, cookieOptions ())
+                ()
+            | Option.None -> ()
 
-            ctx.Items[requestStateKey] <-
-                box {
-                    Decision = Decision.Refused Refusal.Revoked
-                    SessionId = Option.None
-                    Record = Option.None
-                    CsrfToken = Option.None
-                }
+            clearSessionCookieAndCache runtime ctx
         }
         :> Task
+
+    let private sweepCoreAsync
+        (gateOpt: SemaphoreSlim option)
+        (now: int64)
+        (store: SessionStore)
+        (connections: ConnectionRegister)
+        : Task<unit> =
+        if obj.ReferenceEquals(connections, null) then
+            nullArg (nameof connections)
+
+        task {
+            let activeSessions = connections.ActiveSessions()
+
+            for sessionId in activeSessions do
+                if connections.HasConnections sessionId then
+                    let! shouldClose =
+                        withStoreGateAsync gateOpt (fun () -> task {
+                            let! recordOpt = store.Find sessionId |> Async.StartAsTask
+
+                            if not (connections.HasConnections sessionId) then
+                                return false
+                            else
+                                let usedRecordOpt =
+                                    recordOpt
+                                    |> Option.map (fun r ->
+                                        if now > r.LastUsedAt then
+                                            SessionRecord.recordUse now r
+                                        else
+                                            r)
+
+                                match
+                                    Session.decide now (Credential.Session sessionId) usedRecordOpt, usedRecordOpt
+                                with
+                                | (Decision.Admitted _ | Decision.Anonymous _), Some updated ->
+                                    do! store.Put updated.Id updated |> Async.StartAsTask
+                                    return false
+                                | _ -> return true
+                        })
+
+                    if shouldClose then
+                        connections.CloseSession sessionId |> ignore
+        }
+
+    /// Sweep every session that currently holds an open connection in `connections` against `store` at clock reading
+    /// `now`: closes all connections of any session that is missing, replaced, revoked, or at/past `ExpiresAt`, and
+    /// records active use (`SessionRecord.recordUse`, leaving `ExpiresAt` unchanged) for every still-standing session
+    /// so an active watcher is not ended by `IdleLimit` while `ExpiresAt` still terminates the session.
+    let sweepStoreAsync (now: int64) (store: SessionStore) (connections: ConnectionRegister) : Task<unit> =
+        sweepCoreAsync Option.None now store connections
+
+    /// Sweep every session that currently holds an open connection on the host at clock reading `now`.
+    let sweepAsync (now: int64) (services: IServiceProvider) : Task<unit> =
+        let runtime = requireRuntimeFromServices services
+
+        match runtime.Options.Store with
+        | Some store -> sweepCoreAsync (Some runtime.StoreGate) now store runtime.Connections
+        | Option.None -> Task.FromResult()
+
+    /// Synchronous convenience wrapper over `sweepAsync` at clock reading `now`.
+    let sweep (now: int64) (services: IServiceProvider) : unit =
+        (sweepAsync now services).GetAwaiter().GetResult()
+
+    let private checkActiveForPushAsync
+        (gateOpt: SemaphoreSlim option)
+        (now: int64)
+        (store: SessionStore)
+        (connections: ConnectionRegister)
+        (sessionId: SessionId)
+        : Task<bool> =
+        if obj.ReferenceEquals(connections, null) then
+            nullArg (nameof connections)
+
+        if not (SessionId.isValidId sessionId) then
+            Task.FromResult false
+        else
+            task {
+                let! stillActive =
+                    withStoreGateAsync gateOpt (fun () -> task {
+                        let! recordOpt = store.Find sessionId |> Async.StartAsTask
+                        let hasOpenConnection = connections.HasConnections sessionId
+
+                        let effectiveRecordOpt =
+                            if hasOpenConnection then
+                                recordOpt
+                                |> Option.map (fun r ->
+                                    if now > r.LastUsedAt then
+                                        SessionRecord.recordUse now r
+                                    else
+                                        r)
+                            else
+                                recordOpt
+
+                        match Session.decide now (Credential.Session sessionId) effectiveRecordOpt with
+                        | Decision.Admitted _
+                        | Decision.Anonymous _ -> return true
+                        | Decision.Refused _ -> return false
+                    })
+
+                if not stillActive then
+                    connections.CloseSession sessionId |> ignore
+
+                return stillActive
+            }
+
+    /// Check before pushing a server frame at clock reading `now` whether `sessionId` still stands in `store`:
+    /// returns `true` when active, or immediately closes any registered connections for `sessionId` in `connections`
+    /// and returns `false` when unknown, replaced, revoked, or expired (or idle with no registered open connection).
+    let canPushStoreAsync
+        (now: int64)
+        (store: SessionStore)
+        (connections: ConnectionRegister)
+        (sessionId: SessionId)
+        : Task<bool> =
+        checkActiveForPushAsync Option.None now store connections sessionId
+
+    /// Synchronous convenience wrapper over `canPushStoreAsync`.
+    let canPushStore
+        (now: int64)
+        (store: SessionStore)
+        (connections: ConnectionRegister)
+        (sessionId: SessionId)
+        : bool =
+        (canPushStoreAsync now store connections sessionId).GetAwaiter().GetResult()
+
+    /// Check before pushing a server frame at clock reading `now` whether `sessionId` still stands on the host,
+    /// closing its registered connections immediately and returning `false` when it has ended between sweeps.
+    let canPushAsync (now: int64) (sessionId: SessionId) (services: IServiceProvider) : Task<bool> =
+        let runtime = requireRuntimeFromServices services
+
+        match runtime.Options.Store with
+        | Some store -> checkActiveForPushAsync (Some runtime.StoreGate) now store runtime.Connections sessionId
+        | Option.None ->
+            runtime.Connections.CloseSession sessionId |> ignore
+            Task.FromResult false
+
+    /// Synchronous convenience wrapper over `canPushAsync`.
+    let canPush (now: int64) (sessionId: SessionId) (services: IServiceProvider) : bool =
+        (canPushAsync now sessionId services).GetAwaiter().GetResult()
+
+    /// Alias for `canPushAsync`: check whether `sessionId` still stands at `now`, closing its connections immediately if not.
+    let isSessionActiveAsync (now: int64) (sessionId: SessionId) (services: IServiceProvider) : Task<bool> =
+        canPushAsync now sessionId services
+
+    /// Alias for `canPush`: check whether `sessionId` still stands at `now`, closing its connections immediately if not.
+    let isSessionActive (now: int64) (sessionId: SessionId) (services: IServiceProvider) : bool =
+        canPush now sessionId services
 
     /// Complete `POST` sign-out handler: enforces `POST`, cross-site `Sec-Fetch-Site` and `Origin` checks, an active
     /// session (`401` if unknown), and constant-time form anti-forgery verification (`403` if missing or forged), then
@@ -718,6 +1145,7 @@ module SessionAdapter =
 
         let runtime = buildRuntime options
         services.AddSingleton<SessionRuntime>(runtime) |> ignore
+        services.AddSingleton<ConnectionRegister>(runtime.Connections) |> ignore
 
         services.AddTransient<IStartupFilter>(fun _ -> SessionStartupFilter(runtime) :> IStartupFilter)
         |> ignore

@@ -28,7 +28,8 @@
 
 - **Classified startup configuration (`AdapterOptions`, `ConfigClassification`, `SessionAdapter.classifyConfig`):** classifies host options into `Configured`, `SessionsOnly` (no sign-in configured; every `RequireSignedIn` path fails closed), or `Invalid` (collecting every defect and stopping startup before the host binds a port), logging the classification at startup.
 - **One decision per request (`SessionAdapter.decide`, `SessionAdapter.decideAsync`):** reads the session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`), evaluates `Session.decide` against `SessionStore` once, persists `SessionRecord.recordUse`, and caches the decision and per-session form token on `HttpContext.Items`.
-- **Anonymous sessions, sign-in, sign-out, and middleware (`UseFuaranIdentitySessions`):** mints 256-bit cryptographic session identifiers via `RandomNumberGenerator`, issues anonymous sessions on configured navigation paths, rotates session identifiers on `SessionAdapter.signIn` (removing the old record immediately), revokes and clears cookies on `SessionAdapter.signOut` / `SessionAdapter.handleSignOut`, enforces `Sec-Fetch-Site`, `Origin`, and constant-time form anti-forgery checks, and returns zero-byte `401` or `403` refusal responses with reasons written only to `ILogger`.
+- **Anonymous sessions, sign-in, sign-out, and middleware (`UseFuaranIdentitySessions`):** mints 256-bit cryptographic session identifiers via `RandomNumberGenerator`, issues anonymous sessions on configured navigation paths, rotates session identifiers on `SessionAdapter.signIn` (removing the old record immediately and notifying `AdapterOptions.OnSessionReplaced` with `{ EndedSessionId; StartedSessionId }` when replacing an active prior session), revokes and clears cookies on `SessionAdapter.signOut` / `SessionAdapter.handleSignOut` / `SessionAdapter.revokeSessionAsync`, enforces `Sec-Fetch-Site`, `Origin`, and constant-time form anti-forgery checks, and returns zero-byte `401` or `403` refusal responses with reasons written only to `ILogger`.
+- **Live-connection lifecycle (`ConnectionRegister`, `SessionAdapter.sweep`, `SessionAdapter.canPush`, `SessionAdapter.resolveConnectionPrincipal`):** records open connection closers by `SessionId` with zero transport coupling; closes a session's registered connections **before** clearing or rotating the session cookie and **before** writing the HTTP response (leaving other sessions of the same user untouched); counts open connections as active use during `sweep` up to `ExpiresAt`; checks liveness before server pushes via `canPush`; and encodes `(SessionId, principalString)` injectively as `s:<sid-len>:<session-id>|<principal-string>` (`trySplitConnectionPrincipal`) for single-string transport resolvers.
 
 ### One line per host seam
 
@@ -36,7 +37,8 @@
 
 ```fsharp
 // 1. Server-driven UI tier principal resolver (HttpContext -> string; "" when refused)
-let resolvePrincipal : HttpContext -> string = SessionAdapter.resolvePrincipal
+//    Use resolveConnectionPrincipal + trySplitConnectionPrincipal to bind live connections to SessionId as well as principal:
+let resolvePrincipal : HttpContext -> string = SessionAdapter.resolveConnectionPrincipal
 
 // 2. Remote MVU session principal (string option mapped to the host runtime's User case; None when refused)
 let mvuPrincipal (ctx: HttpContext) = SessionAdapter.tryPrincipalString ctx |> Option.map User

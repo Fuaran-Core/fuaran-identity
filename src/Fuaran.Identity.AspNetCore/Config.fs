@@ -59,6 +59,15 @@ type SignInOptions = {
     CallbackPath: string
 }
 
+/// Notification emitted at sign-in when a newly issued session replaces a prior active session on the same client.
+/// Carries only the ended and started session identifiers and zero application state.
+type SessionReplacement = {
+    /// Identifier of the session that ended at sign-in.
+    EndedSessionId: SessionId
+    /// Identifier of the newly minted signed-in session that replaced it.
+    StartedSessionId: SessionId
+}
+
 /// Host-supplied configuration for the ASP.NET Core cookie session adapter.
 type AdapterOptions = {
     /// Session record store witness (`None` is valid only when neither guarded paths nor sign-in are declared).
@@ -83,6 +92,10 @@ type AdapterOptions = {
     AllowedOrigins: string list
     /// Optional 32-byte key used to derive per-session anti-forgery form tokens; defaults to fresh cryptographic bytes.
     CsrfSecret: byte[] option
+    /// Optional in-process register of open live connections; defaults to a fresh `ConnectionRegister` per host when `None`.
+    Connections: ConnectionRegister option
+    /// Optional hook invoked at sign-in when a newly issued session replaces an active prior session on the same client.
+    OnSessionReplaced: (SessionReplacement -> unit) option
 }
 
 /// Total classification of a host's `AdapterOptions`.
@@ -127,6 +140,8 @@ module AdapterConfig =
         FormProtectedPaths = []
         AllowedOrigins = []
         CsrfSecret = Option.None
+        Connections = Option.None
+        OnSessionReplaced = Option.None
     }
 
     let private isRfc6265CookieTokenChar (c: char) : bool =

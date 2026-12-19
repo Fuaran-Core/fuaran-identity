@@ -135,7 +135,7 @@ else {
         Stop-OnFailure "tests (pack src/$package)"
     }
 
-    foreach ($suite in @('Fuaran.Identity.Tests', 'Fuaran.Identity.AspNetCore.Tests')) {
+    foreach ($suite in @('Fuaran.Identity.Tests', 'Fuaran.Identity.AspNetCore.Tests', 'Fuaran.Identity.Integration.Tests')) {
         $global:LASTEXITCODE = 0
         if ($SkipBuild) {
             dotnet run --project (Join-Path 'tests' $suite) -c Debug -- --summary

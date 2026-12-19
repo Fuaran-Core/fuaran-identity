@@ -5,7 +5,7 @@
     <IsPackable>true</IsPackable>
     <PackageId>Fuaran.Identity.AspNetCore</PackageId>
     <FuaranDotNetOnly>true</FuaranDotNetOnly>
-    <Description>Fuaran.Identity.AspNetCore: ASP.NET Core cookie session adapter for Fuaran.Identity — classified fail-closed configuration, single-lookup per-request session decisions, anonymous visitor sessions, sign-in and sign-out transitions, cross-site and constant-time form anti-forgery checks, and opaque 401/403 refusals.</Description>
+    <Description>Fuaran.Identity.AspNetCore: ASP.NET Core cookie session adapter for Fuaran.Identity — classified fail-closed configuration, single-lookup per-request session decisions, anonymous visitor sessions, sign-in and sign-out transitions, deterministic live-connection termination and active-use sweeps, cross-site and constant-time form anti-forgery checks, and opaque 401/403 refusals.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>fsharp;aspnetcore;fuaran;identity;authentication;session;cookie</PackageTags>
   </PropertyGroup>
@@ -13,6 +13,7 @@
     <None Include="../../README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="ConnectionRegister.fs" />
     <Compile Include="Config.fs" />
     <Compile Include="SessionAdapter.fs" />
   </ItemGroup>

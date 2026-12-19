@@ -11,5 +11,6 @@
     <Project Path="tests/Fuaran.Identity.Tests/Fable/Fuaran.Identity.Tests.Fable.fsproj" />
     <Project Path="tests/Fuaran.Identity.Tests/Node/Fuaran.Identity.Tests.Node.fsproj" />
     <Project Path="tests/Fuaran.Identity.AspNetCore.Tests/Fuaran.Identity.AspNetCore.Tests.fsproj" />
+    <Project Path="tests/Fuaran.Identity.Integration.Tests/Fuaran.Identity.Integration.Tests.fsproj" />
   </Folder>
 </Solution>

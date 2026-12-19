@@ -191,8 +191,8 @@ At startup, the adapter MUST write its classification (`Configured`, `SessionsOn
 ### 7.3 Single Per-Request Decision, Sign-In Replacement, and Sign-Out Revocation
 
 1. **One lookup per request**: evaluating a request's session MUST read the session cookie, parse it via `Credential.parseSession`, call `SessionStore.Find` at most once for that HTTP request, run `Session.decide` at the host's clock reading, persist `SessionRecord.recordUse` when admitted or anonymous, and cache the resulting `Decision` on the request context. Subsequent reads on the same HTTP request MUST return the cached decision with zero store lookups.
-2. **Sign-in rotation**: signing a `Subject` in MUST mint a fresh cryptographic `SessionId`, remove any prior session record from the store so the previous `SessionId` is dead from that response onward, persist the new `SessionRecord` (recording `Replaced = Some previous.Id` when replacing an existing session), set the cookie, and update the request cache.
-3. **Sign-out revocation**: signing out MUST mark the stored `SessionRecord` revoked (`SessionRecord.revoke`), clear the session cookie with the required attributes of Section 7.1, and clear cached admission on the request context.
+2. **Sign-in rotation**: signing a `Subject` in MUST mint a fresh cryptographic `SessionId`, remove any prior session record from the store so the previous `SessionId` is dead from that response onward, persist the new `SessionRecord` (recording `Replaced = Some previous.Id` when replacing an active prior session), close every registered live connection of the ended `SessionId` BEFORE rotating the session cookie and BEFORE writing the response (Section 7.6), update the request cache, and notify the host's optional replacement callback when an active prior session was replaced.
+3. **Sign-out revocation**: signing out MUST mark the stored `SessionRecord` revoked (`SessionRecord.revoke`), close every registered live connection of that `SessionId` BEFORE clearing the session cookie with the required attributes of Section 7.1 and BEFORE writing the response (Section 7.6), and clear cached admission on the request context.
 
 ### 7.4 Cross-Site Request Checks
 
@@ -212,3 +212,32 @@ A refused request MUST short-circuit before reaching downstream handlers and ans
 | Caller or request is known and not allowed: an `Anonymous` session requesting a signed-in-only path, a signed-in-only path closed under `SessionsOnly` with a known session, or any cross-site (`Sec-Fetch-Site`, `Origin`) or form anti-forgery refusal | `403 Forbidden` | **Empty (`Content-Length: 0`)** — zero bytes, no refusal reason, no echoed session identifier | Records status code, request method/path, and structured refusal reason |
 
 Revealing whether a refused credential failed as `Unknown`, `Revoked`, `Expired`, or `Idle` would allow an unauthenticated caller to probe whether a guessed session identifier exists in the store. Conforming adapters MUST keep refusal reasons exclusively in server-side logs and emit zero diagnostic text or identifier fragments in HTTP refusal responses.
+
+### 7.6 Live-Connection Lifecycle, Termination Order, and Session Replacement
+
+Inbound events on a live connection fail closed once a session changes or expires, whereas outbound server pushes continue reaching an already-open stream unless the connection itself is closed when its session ends. Every conforming adapter MUST provide transport-agnostic live-connection lifecycle management satisfying these five rules:
+
+1. **Transport-agnostic connection register**:
+   - A host records an open connection under its `SessionId` together with a plain closer function (`unit -> unit`) and receives a disposable registration handle that removes the entry when the connection closes for its own reasons.
+   - The register MUST reference zero transport types, MUST be safe under concurrent calls from multiple threads, MUST isolate exceptions thrown by individual closers so one failing closer never prevents remaining connections of that session from closing, and MUST invoke closers outside internal locks so re-entrant disposal never deadlocks.
+2. **Mandatory termination order on session end**:
+   - Whenever a session ends during an HTTP request—by sign-out, explicit session revocation, or replacement at sign-in—the adapter MUST execute these actions in this exact order every time:
+     1. **Close every registered connection of the ended `SessionId` FIRST**.
+     2. **Clear or rotate the session cookie SECOND** (with the required attributes of Section 7.1, updating request-scoped cached state).
+     3. **Write the HTTP response THIRD**.
+   - Closing connections is keyed strictly by `SessionId`: ending one session of an authenticated `Subject` MUST leave every other `SessionId` (such as a second browser or second device of the same `Subject`) and its open connections untouched.
+3. **Time-limit sweeps, open-connection use, and pre-push checks**:
+   - **Active connection counts as use**: when a host runs a sweep at clock reading `now`, every `SessionId` currently holding at least one open connection in the register is looked up in `SessionStore`. If its record is present, unrevoked, and strictly before `ExpiresAt` (`now < ExpiresAt`, with positive `IdleLimit` and well-formed principal), the sweep MUST record active use (`SessionRecord.recordUse(now, record)`), advancing `LastUsedAt` without altering `ExpiresAt` so an engaged viewer is not refused as `Idle` while `ExpiresAt` still ends the session.
+   - **Sweep termination**: if the stored record is absent (unknown or replaced), marked `Revoked = true`, or at/past its absolute limit (`now >= ExpiresAt`), the sweep MUST close all connections registered under that `SessionId` and MUST NOT record use.
+   - **Pre-push check**: before pushing an outbound frame between sweeps, a host MAY check at clock reading `now` whether a connection's `SessionId` still stands; when the session no longer stands, the adapter MUST immediately close that session's registered connections and return `false` so nothing is pushed between a limit or revocation and the next sweep.
+4. **Composite session-and-principal connection string**:
+   - For transports that resolve one principal string from the HTTP request, bind connection tokens to it, and hand that single string to the host's connection factory, the adapter provides an injective composite connection-principal format:
+
+     ```text
+     s:<session-id-length>:<session-id>|<principal-string>
+     ```
+
+   - `<session-id-length>` is the positive canonical base-10 length (no leading zero, `1..256`) of `<session-id>`, `<session-id>` is a well-formed `SessionId` token, `|` separates the session prefix from `<principal-string>`, and `<principal-string>` is byte-for-byte identical to the canonical core principal string form of Section 2 (`<issuer-utf16-length>:<issuer><id>` or `anon:<id>`). Refused requests project to `""`.
+   - Because it begins with `"s:"`, the composite form is strictly disjoint from bare `Subject` strings (`'1'..'9'`), bare anonymous session strings (`"anon:"`), and `""`. Splitting a valid composite string recovers `(SessionId, principalString)` losslessly so the host registers the connection under `SessionId` and passes `principalString` unchanged into its application runtime.
+5. **Session replacement notice**:
+   - When sign-in replaces a verified active prior session (anonymous or signed-in) on the same client, the adapter invokes the host's optional replacement callback with `{ EndedSessionId; StartedSessionId }`, transferring zero application state between the two sessions. Forged, unknown, revoked, expired, or idle cookies MUST NOT trigger the replacement callback.
