@@ -57,7 +57,7 @@ let wsAccess (ctx: HttpContext) = SessionAdapter.tryPrincipalString ctx |> Optio
 
 ## Verification
 
-Requirements: PowerShell 7+, .NET SDK `10.0.203` (pinned in `global.json`), and Node 22+.
+Requirements: PowerShell 7+, .NET SDK `10.0.405` (pinned in `global.json`), and Node 22+.
 
 ```powershell
 pwsh ./run.ps1
