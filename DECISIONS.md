@@ -22,6 +22,8 @@ The architecture separates three concerns:
 2. **Sign-in flows as pure state machines**: each sign-in protocol (external OpenID Connect, emailed link, passkey) is modelled as pure state transitions emitting host effects for network I/O and message delivery.
 3. **Web carriage adapters**: thin per-framework packages (beginning with ASP.NET Core) own cookies, headers, redirects, request-scoped decision caching, cross-site request checks, and live-connection lifecycle hooks.
 
+At this commit `src` holds the first layer and the ASP.NET Core adapter of the third, whose sign-in act takes a subject the host has already verified; the sign-in flows of the second layer are a later stage, and `src` holds only the store seam for their pending state (`FlowStore<'state>`).
+
 ## D5 — Zero coupling to consumer runtimes and `FSharp.Core`-only core (A5)
 
 `Fuaran.Identity` depends on `FSharp.Core` alone and ships Fable-compatible sources under `fable/`. Consumer runtimes (MVU state machines, server-driven UI hosts, RPC servers, WebSocket actor transports) take no package dependency on `Fuaran.Identity`, and `Fuaran.Identity` takes no dependency on them. They meet through `Decision` and the two disjoint canonical principal string forms:
